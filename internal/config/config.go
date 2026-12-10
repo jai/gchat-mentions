@@ -96,8 +96,10 @@ type ReminderRuleConfig struct {
 	// Pattern is a Go regexp with a named group "key" (the subject, e.g. an incident number)
 	// and an optional named group "severity".
 	Pattern string `yaml:"pattern"`
-	// EscalateSeverities lists severities (case-insensitive) that escalate. A matched reminder
-	// with any other severity clears the subject. Empty: every match escalates.
+	// EscalateSeverities lists severities (case-insensitive) that escalate, highest first. A
+	// matched reminder with any other severity clears the subject; one that ranks above the
+	// subject's previous severity alerts even while the subject is open or quiet. Empty: every
+	// match escalates.
 	EscalateSeverities []string `yaml:"escalate_severities,omitempty"`
 }
 

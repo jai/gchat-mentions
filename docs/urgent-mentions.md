@@ -148,7 +148,7 @@ urgent:
       - name: incident-status-bump
         senders: ["IncidentBot"]  # exact display names; required, so humans are never grouped
         pattern: 'Status bump: (?P<key>\d+)\*?\s+(?P<severity>[A-Za-z]+)\.'
-        escalate_severities: [Critical, Major]
+        escalate_severities: [Critical, Major]   # highest first
 ```
 
 A message is a reminder only when a listed sender posted it and the pattern matches. Its
@@ -160,16 +160,20 @@ reply in the same thread, goes through the classifier as before.
 | no_alert | escalating reminder | open | escalate |
 | no_alert | low reminder | cleared | suppress |
 | open | escalating reminder | open | suppress |
+| open | raised reminder | open | escalate |
 | open | low reminder | cleared | suppress |
 | open | alert closed (read back) | acked_quiet | — |
 | open | alert lost (unreadable past `open_max_age_hours`) | no_alert | — |
 | acked_quiet | escalating reminder | acked_quiet | suppress |
+| acked_quiet | raised reminder | open | escalate |
 | acked_quiet | low reminder | cleared | suppress |
 | acked_quiet | quiet window over | no_alert | — |
 | cleared | escalating reminder | open | escalate |
 | cleared | low reminder | cleared | suppress |
 
-A low reminder has a severity outside `escalate_severities`. A subject only becomes `open`
+A low reminder has a severity outside `escalate_severities`; a raised reminder ranks above
+the subject's previous severity (for example Major to Critical), so it alerts at once. Each
+subject is separate: a new incident alerts at once even while another is quiet. A subject only becomes `open`
 after the webhook accepted the escalation; a rate-limited or failed escalation leaves it
 unchanged. The alert id is the `id` field of the webhook's JSON response, and read-back
 expects `{"alerts":[{"id","status","closed_at"}]}` where any status other than `active` is

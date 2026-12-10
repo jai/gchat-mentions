@@ -50,6 +50,8 @@ type GroupEvent string
 const (
 	// EventEscalatingReminder: a reminder arrived with an escalating severity (or the rule has none).
 	EventEscalatingReminder GroupEvent = "escalating_reminder"
+	// EventRaisedReminder: an escalating reminder whose severity ranks above the subject's last one.
+	EventRaisedReminder GroupEvent = "raised_reminder"
 	// EventLowReminder: a reminder arrived with a severity outside the escalating set.
 	EventLowReminder GroupEvent = "low_reminder"
 	// EventAlertClosed: read-back shows the outstanding alert was closed.
@@ -81,7 +83,7 @@ type groupTransition struct {
 // GroupStates and GroupEvents list every state and event, for exhaustive checks.
 var (
 	GroupStates = []GroupState{StateNoAlert, StateOpen, StateAckedQuiet, StateCleared}
-	GroupEvents = []GroupEvent{EventEscalatingReminder, EventLowReminder, EventAlertClosed, EventAlertLost, EventQuietElapsed}
+	GroupEvents = []GroupEvent{EventEscalatingReminder, EventRaisedReminder, EventLowReminder, EventAlertClosed, EventAlertLost, EventQuietElapsed}
 )
 
 // groupTransitions is the complete transition table. A (state, event) pair that is absent is
@@ -92,10 +94,12 @@ var (
 //	no_alert     | escalating_reminder | open        | escalate
 //	no_alert     | low_reminder        | cleared     | suppress
 //	open         | escalating_reminder | open        | suppress
+//	open         | raised_reminder     | open        | escalate
 //	open         | low_reminder        | cleared     | suppress
 //	open         | alert_closed        | acked_quiet | none
 //	open         | alert_lost          | no_alert    | none
 //	acked_quiet  | escalating_reminder | acked_quiet | suppress
+//	acked_quiet  | raised_reminder     | open        | escalate
 //	acked_quiet  | low_reminder        | cleared     | suppress
 //	acked_quiet  | quiet_elapsed       | no_alert    | none
 //	cleared      | escalating_reminder | open        | escalate
@@ -107,12 +111,14 @@ var groupTransitions = map[GroupState]map[GroupEvent]groupTransition{
 	},
 	StateOpen: {
 		EventEscalatingReminder: {StateOpen, ActionSuppress},
+		EventRaisedReminder:     {StateOpen, ActionEscalate},
 		EventLowReminder:        {StateCleared, ActionSuppress},
 		EventAlertClosed:        {StateAckedQuiet, ActionNone},
 		EventAlertLost:          {StateNoAlert, ActionNone},
 	},
 	StateAckedQuiet: {
 		EventEscalatingReminder: {StateAckedQuiet, ActionSuppress},
+		EventRaisedReminder:     {StateOpen, ActionEscalate},
 		EventLowReminder:        {StateCleared, ActionSuppress},
 		EventQuietElapsed:       {StateNoAlert, ActionNone},
 	},
@@ -145,10 +151,19 @@ type ReminderSettings struct {
 
 // ReminderRule is one compiled reminder shape.
 type ReminderRule struct {
-	Name               string
-	Senders            map[string]bool
-	Pattern            *regexp.Regexp
-	EscalateSeverities map[string]bool
+	Name    string
+	Senders map[string]bool
+	Pattern *regexp.Regexp
+	// EscalateSeverities maps a lower-cased severity to its rank; 0 is the highest.
+	EscalateSeverities map[string]int
+}
+
+// severityRank returns the rank of severity in rule (0 highest), or -1 when it does not escalate.
+func (r ReminderRule) severityRank(severity string) int {
+	if rank, ok := r.EscalateSeverities[strings.ToLower(strings.TrimSpace(severity))]; ok {
+		return rank
+	}
+	return -1
 }
 
 func resolveReminderSettings(cfg *config.ReminderGroupsConfig) (*ReminderSettings, error) {
@@ -194,10 +209,12 @@ func resolveReminderSettings(cfg *config.ReminderGroupsConfig) (*ReminderSetting
 		if re.SubexpIndex("key") < 0 {
 			return nil, fmt.Errorf("reminder_groups.rules[%d] %q: pattern needs a named group (?P<key>...)", i, name)
 		}
-		sev := map[string]bool{}
+		sev := map[string]int{}
 		for _, s := range rc.EscalateSeverities {
 			if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
-				sev[s] = true
+				if _, dup := sev[s]; !dup {
+					sev[s] = len(sev)
+				}
 			}
 		}
 		out.Rules = append(out.Rules, ReminderRule{Name: name, Senders: senders, Pattern: re, EscalateSeverities: sev})
@@ -236,7 +253,7 @@ func (rs *ReminderSettings) MatchReminder(msg gchat.Message) (ReminderMatch, boo
 			severity = strings.TrimSpace(m[idx])
 		}
 		event := EventEscalatingReminder
-		if len(r.EscalateSeverities) > 0 && !r.EscalateSeverities[strings.ToLower(severity)] {
+		if len(r.EscalateSeverities) > 0 && r.severityRank(severity) < 0 {
 			event = EventLowReminder
 		}
 		return ReminderMatch{
@@ -355,7 +372,11 @@ func (rs *ReminderSettings) PlanReminder(
 		}
 	}
 
-	action, err := apply(match.Event)
+	event := match.Event
+	if event == EventEscalatingReminder && (rec.State == StateOpen || rec.State == StateAckedQuiet) && rs.isRaise(match, rec.LastSeverity) {
+		event = EventRaisedReminder
+	}
+	action, err := apply(event)
 	if err != nil {
 		return rec, dec, err
 	}
@@ -373,6 +394,18 @@ func (rs *ReminderSettings) PlanReminder(
 	}
 	dec.To, dec.Action = rec.State, action
 	return rec, dec, nil
+}
+
+// isRaise reports whether match's severity ranks strictly above previous under its rule.
+func (rs *ReminderSettings) isRaise(match ReminderMatch, previous string) bool {
+	for _, r := range rs.Rules {
+		if r.Name != match.Rule {
+			continue
+		}
+		now, before := r.severityRank(match.Severity), r.severityRank(previous)
+		return now >= 0 && before >= 0 && now < before
+	}
+	return false
 }
 
 // reminderStore is the on-disk map of subject key to record.

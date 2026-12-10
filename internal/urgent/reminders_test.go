@@ -24,10 +24,12 @@ var expectedTransitions = map[[2]string][2]string{
 	{"no_alert", "escalating_reminder"}:    {"open", "escalate"},
 	{"no_alert", "low_reminder"}:           {"cleared", "suppress"},
 	{"open", "escalating_reminder"}:        {"open", "suppress"},
+	{"open", "raised_reminder"}:            {"open", "escalate"},
 	{"open", "low_reminder"}:               {"cleared", "suppress"},
 	{"open", "alert_closed"}:               {"acked_quiet", "none"},
 	{"open", "alert_lost"}:                 {"no_alert", "none"},
 	{"acked_quiet", "escalating_reminder"}: {"acked_quiet", "suppress"},
+	{"acked_quiet", "raised_reminder"}:     {"open", "escalate"},
 	{"acked_quiet", "low_reminder"}:        {"cleared", "suppress"},
 	{"acked_quiet", "quiet_elapsed"}:       {"no_alert", "none"},
 	{"cleared", "escalating_reminder"}:     {"open", "escalate"},
@@ -77,7 +79,7 @@ func TestGroupTransitionInvariants(t *testing.T) {
 			if action == ActionEscalate && to != StateOpen {
 				t.Errorf("%s --%s--> escalates into %s; escalation must open", s, e, to)
 			}
-			isReminder := e == EventEscalatingReminder || e == EventLowReminder
+			isReminder := e == EventEscalatingReminder || e == EventRaisedReminder || e == EventLowReminder
 			if isReminder == (action == ActionNone) {
 				t.Errorf("%s --%s--> action %s: reminders act, bookkeeping does not", s, e, action)
 			}
@@ -107,7 +109,8 @@ func TestGroupTransitionInvariants(t *testing.T) {
 }
 
 // TestGroupRandomSequencesNeverDoubleEscalate drives random valid event sequences and checks
-// that two escalations are always separated by a close+quiet, a lost alert, or a clear.
+// that a repeat reminder escalates again only after a close+quiet, a lost alert, or a clear;
+// only a severity raise may escalate an open or quiet subject.
 func TestGroupRandomSequencesNeverDoubleEscalate(t *testing.T) {
 	rng := rand.New(rand.NewSource(20261210))
 	for run := 0; run < 2000; run++ {
@@ -122,10 +125,16 @@ func TestGroupRandomSequencesNeverDoubleEscalate(t *testing.T) {
 				}
 				continue
 			}
-			if action == ActionEscalate {
+			if e == EventRaisedReminder {
+				if action != ActionEscalate || to != StateOpen {
+					t.Fatalf("raise from %s did not escalate into open", state)
+				}
+			} else if action == ActionEscalate {
 				if !rearmed {
 					t.Fatalf("run %d step %d: second escalation without re-arm (%s --%s-->)", run, step, state, e)
 				}
+			}
+			if action == ActionEscalate {
 				rearmed = false
 			}
 			if to == StateNoAlert || to == StateCleared {
@@ -371,7 +380,11 @@ func (h *replayHarness) state(incident string) ReminderGroupRecord {
 }
 
 func bump(id string, at time.Time, severity string) gchat.Message {
-	return gchat.Message{ID: id, Sender: "IncidentBot", Text: bumpText("4242", severity), Time: at}
+	return bumpFor(id, "4242", at, severity)
+}
+
+func bumpFor(id, incident string, at time.Time, severity string) gchat.Message {
+	return gchat.Message{ID: id, Sender: "IncidentBot", Text: bumpText(incident, severity), Time: at}
 }
 
 func utc(h, m, s int) time.Time { return time.Date(2026, 12, 10, h, m, s, 0, time.UTC) }
@@ -482,5 +495,62 @@ func TestReplayUndeliveredEscalationDoesNotOpen(t *testing.T) {
 	}
 	if s := h.run(utc(18, 5, 30), bump("b3", utc(18, 0, 47), "Critical")); s.Escalations != 1 {
 		t.Fatalf("next bump after undelivered: escalations=%d, want 1", s.Escalations)
+	}
+}
+
+// A new incident alerts at once even while another incident's reminders are folded.
+func TestReplayNewIncidentAlertsWhileAnotherIsQuiet(t *testing.T) {
+	h := newReplayHarness(t)
+	if s := h.run(utc(14, 5, 34), bump("b2", utc(14, 0, 47), "Critical")); s.Escalations != 1 {
+		t.Fatalf("first incident: %d", s.Escalations)
+	}
+	h.closeAlert("alert-1", utc(14, 12, 42))
+	if s := h.run(utc(14, 30, 0), bumpFor("n1", "5555", utc(14, 29, 0), "Major")); s.Escalations != 1 {
+		t.Fatalf("new incident while another is quiet: escalations=%d, want 1", s.Escalations)
+	}
+	if s := h.run(utc(15, 5, 0), bump("b3", utc(15, 0, 47), "Critical")); s.Escalations != 0 {
+		t.Fatalf("quiet incident's repeat escalated")
+	}
+	if st := h.state("5555"); st.State != StateOpen || st.AlertID != "alert-2" {
+		t.Fatalf("new incident state: %+v", st)
+	}
+}
+
+// An incident raised in severity alerts at once, whether its alert is open or closed and quiet.
+func TestReplayRaiseAlertsAtOnce(t *testing.T) {
+	h := newReplayHarness(t)
+	if s := h.run(utc(10, 2, 51), bump("b1", utc(10, 0, 47), "Major")); s.Escalations != 1 {
+		t.Fatalf("Major bump: %d", s.Escalations)
+	}
+	// Repeat at the same severity while the alert is active: folded.
+	if s := h.run(utc(10, 20, 0), bump("b2", utc(10, 15, 0), "Major")); s.Escalations != 0 {
+		t.Fatalf("repeat Major while open escalated")
+	}
+	// Raised to Critical while the Major alert is still active: alerts at once.
+	if s := h.run(utc(10, 40, 0), bump("b3", utc(10, 35, 0), "Critical")); s.Escalations != 1 {
+		t.Fatalf("raise while open: escalations=%d, want 1", s.Escalations)
+	}
+	if st := h.state("4242"); st.State != StateOpen || st.AlertID != "alert-2" || st.LastSeverity != "Critical" {
+		t.Fatalf("after raise: %+v", st)
+	}
+	h.closeAlert("alert-2", utc(10, 45, 0))
+	// Dropped back to Major inside the quiet window: not a raise, folded.
+	if s := h.run(utc(11, 5, 0), bump("b4", utc(11, 0, 0), "Major")); s.Escalations != 0 {
+		t.Fatalf("lower escalating severity while quiet escalated")
+	}
+	// Raised to Critical again while quiet: alerts at once.
+	if s := h.run(utc(11, 25, 0), bump("b5", utc(11, 20, 0), "Critical")); s.Escalations != 1 {
+		t.Fatalf("raise while quiet: escalations=%d, want 1", s.Escalations)
+	}
+}
+
+// A bot message that is not a configured reminder still goes through the classifier.
+func TestReplayBotNonReminderUsesClassifier(t *testing.T) {
+	h := newReplayHarness(t)
+	h.run(utc(14, 5, 34), bump("b2", utc(14, 0, 47), "Critical"))
+	h.closeAlert("alert-1", utc(14, 12, 42))
+	msg := gchat.Message{ID: "e1", Sender: "IncidentBot", Text: "@Alice Critical incident declared: payments failing.", Time: utc(14, 20, 0)}
+	if s := h.run(utc(14, 25, 0), msg); s.Escalations != 1 {
+		t.Fatalf("non-reminder bot message: escalations=%d, want 1", s.Escalations)
 	}
 }
