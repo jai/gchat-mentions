@@ -259,33 +259,20 @@ func Escalate(
 				info.Actions = append(info.Actions, "webhook:dry-run-would-post")
 				delivered = true
 			} else {
-				headers := map[string]string{}
-				if key != "" {
-					hdr := strings.TrimSpace(wh.KeyHeader)
-					if hdr == "" {
-						hdr = "Authorization"
-					}
-					scheme := strings.TrimSpace(wh.KeyScheme)
-					if scheme == "" && strings.EqualFold(hdr, "Authorization") {
-						scheme = "Bearer"
-					}
-					if scheme != "" {
-						headers[hdr] = scheme + " " + key
-					} else {
-						headers[hdr] = key
-					}
-				}
+				headers := webhookAuthHeaders(wh, key)
 				timeout := DefaultHTTPTimeout
 				if wh.TimeoutSeconds > 0 {
 					timeout = time.Duration(wh.TimeoutSeconds) * time.Second
 				}
 				whCtx, cancel := context.WithTimeout(ctx, timeout)
-				status, _, err := postJSON(whCtx, client, url, headers, payload, retryDelay)
+				status, respBody, err := postJSON(whCtx, client, url, headers, payload, retryDelay)
 				cancel()
 				if err != nil {
 					info.Actions = append(info.Actions, "webhook:error:"+TruncateRunes(err.Error(), 120))
 				} else {
 					delivered = status >= 200 && status < 300
+					info.Delivered = delivered
+					info.AlertID = responseID(respBody)
 					info.Actions = append(info.Actions, fmt.Sprintf("webhook:posted:%d", status))
 				}
 			}
@@ -318,6 +305,7 @@ func Escalate(
 					if err != nil {
 						info.Actions = append(info.Actions, "command:error:"+TruncateRunes(err.Error(), 120))
 					} else {
+						info.Delivered = true
 						info.Actions = append(info.Actions, "command:"+res)
 					}
 				}
@@ -329,6 +317,20 @@ func Escalate(
 }
 
 func resolveWebhookCreds(wh *config.WebhookConfig) (string, string, error) {
+	url, key, err := resolveWebhookBase(wh)
+	if err != nil {
+		return "", "", err
+	}
+	if url != "" {
+		if path := strings.TrimSpace(wh.URLPath); path != "" {
+			url = strings.TrimRight(url, "/") + "/" + strings.TrimLeft(path, "/")
+		}
+	}
+	return url, key, nil
+}
+
+// resolveWebhookBase returns the webhook's base URL (without url_path) and its key.
+func resolveWebhookBase(wh *config.WebhookConfig) (string, string, error) {
 	url := strings.TrimSpace(wh.URL)
 	if url == "" {
 		urlEnv := strings.TrimSpace(wh.URLEnv)
@@ -341,11 +343,6 @@ func resolveWebhookCreds(wh *config.WebhookConfig) (string, string, error) {
 			return "", "", err
 		}
 	}
-	if url != "" {
-		if path := strings.TrimSpace(wh.URLPath); path != "" {
-			url = strings.TrimRight(url, "/") + "/" + strings.TrimLeft(path, "/")
-		}
-	}
 	keyEnv := strings.TrimSpace(wh.KeyEnv)
 	if keyEnv == "" {
 		keyEnv = "KEY"
@@ -355,6 +352,42 @@ func resolveWebhookCreds(wh *config.WebhookConfig) (string, string, error) {
 		return "", "", err
 	}
 	return url, key, nil
+}
+
+// webhookAuthHeaders builds the auth header for key; Authorization defaults to the Bearer scheme.
+func webhookAuthHeaders(wh *config.WebhookConfig, key string) map[string]string {
+	headers := map[string]string{}
+	if key == "" {
+		return headers
+	}
+	hdr := strings.TrimSpace(wh.KeyHeader)
+	if hdr == "" {
+		hdr = "Authorization"
+	}
+	scheme := strings.TrimSpace(wh.KeyScheme)
+	if scheme == "" && strings.EqualFold(hdr, "Authorization") {
+		scheme = "Bearer"
+	}
+	if scheme != "" {
+		headers[hdr] = scheme + " " + key
+	} else {
+		headers[hdr] = key
+	}
+	return headers
+}
+
+// responseID returns the top-level string "id" of a JSON object body, or "".
+func responseID(body []byte) string {
+	var obj struct {
+		ID any `json:"id"`
+	}
+	if json.Unmarshal(body, &obj) != nil {
+		return ""
+	}
+	if id, ok := obj.ID.(string); ok {
+		return TruncateRunes(strings.TrimSpace(id), 128)
+	}
+	return ""
 }
 
 func buildWebhookPayload(wh *config.WebhookConfig, rec VerdictRecord, targetText string, ctxMsgs []ContextMessage, allowPage bool) map[string]any {

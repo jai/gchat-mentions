@@ -67,6 +67,38 @@ type UrgentConfig struct {
 	RateLimit               RateLimitConfig           `yaml:"rate_limit,omitempty"`
 	Providers               []ProviderConfig          `yaml:"providers,omitempty"`
 	Escalation              EscalationConfig          `yaml:"escalation,omitempty"`
+	ReminderGroups          *ReminderGroupsConfig     `yaml:"reminder_groups,omitempty"`
+}
+
+// ReminderGroupsConfig collapses repeated bot reminders about one subject (for example an
+// incident's periodic status bump) into a single escalation per subject.
+type ReminderGroupsConfig struct {
+	// QuietAfterCloseHours suppresses new reminders for a subject this long after its alert
+	// was closed (done or cancelled) by the recipient. Default 4.
+	QuietAfterCloseHours float64 `yaml:"quiet_after_close_hours,omitempty"`
+	// OpenMaxAgeHours bounds how long an open alert suppresses reminders when its state
+	// cannot be read back. Default 12.
+	OpenMaxAgeHours float64 `yaml:"open_max_age_hours,omitempty"`
+	// AlertStatusPath is a GET path on the webhook's base URL (same credentials) returning
+	// {"alerts":[{"id","status","closed_at"}]}. Empty disables read-back.
+	AlertStatusPath string `yaml:"alert_status_path,omitempty"`
+	// Rules match reminder messages. A message matches when its sender is listed and the
+	// pattern matches its text.
+	Rules []ReminderRuleConfig `yaml:"rules,omitempty"`
+}
+
+// ReminderRuleConfig describes one bot reminder shape.
+type ReminderRuleConfig struct {
+	Name string `yaml:"name"`
+	// Senders are exact display names of the bots that post this reminder. Required, so
+	// human messages that quote a reminder are never grouped.
+	Senders []string `yaml:"senders"`
+	// Pattern is a Go regexp with a named group "key" (the subject, e.g. an incident number)
+	// and an optional named group "severity".
+	Pattern string `yaml:"pattern"`
+	// EscalateSeverities lists severities (case-insensitive) that escalate. A matched reminder
+	// with any other severity clears the subject. Empty: every match escalates.
+	EscalateSeverities []string `yaml:"escalate_severities,omitempty"`
 }
 
 // QuietHoursConfig defines local hours [Start, End) where paging is disallowed.

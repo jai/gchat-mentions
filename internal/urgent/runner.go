@@ -206,6 +206,9 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		retryDelay = 1500 * time.Millisecond
 	}
 
+	reminders := loadReminderStore(settings.StateDir, now)
+	alertStatus := webhookAlertStatus(settings, opts.HTTPClient)
+
 	for _, c := range todo {
 		msg := c.Message
 		var threadMsgs []gchat.Message
@@ -220,6 +223,21 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		verdicts := ClassifyAll(ctx, statePayload, settings, opts.HTTPClient, retryDelay)
 		actionable := IsActionable(verdicts, settings.Rule)
 		wouldEsc := ShouldEscalate(verdicts, settings.Rule, settings)
+
+		// A configured bot reminder is decided by its subject's state, not the classifier.
+		var reminderKey string
+		var reminderNext ReminderGroupRecord
+		var reminderDec *ReminderDecision
+		if match, ok := settings.Reminders.MatchReminder(msg); ok {
+			next, dec, err := settings.Reminders.PlanReminder(ctx, reminders[match.Key], match, msg, nowFn().UTC(), alertStatus)
+			if err != nil {
+				dec.Note = "state error, classifier decides: " + TruncateRunes(err.Error(), 120)
+				reminderDec = &dec
+			} else {
+				reminderKey, reminderNext, reminderDec = match.Key, next, &dec
+				wouldEsc = dec.Action == ActionEscalate
+			}
+		}
 
 		rec := VerdictRecord{
 			TSUTC:         nowFn().UTC().Format(time.RFC3339),
@@ -255,12 +273,22 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 			ok, why := RateLimitOK(escalations, escNow, mode, settings)
 			if !ok {
 				rec.Escalation = EscalationInfo{
-					Mode:    "rate-limited",
-					Actions: []string{"rate-limited:" + why},
+					Mode:     "rate-limited",
+					Actions:  []string{"rate-limited:" + why},
+					Reminder: reminderDec,
 				}
 			} else {
 				info := Escalate(ctx, rec, msg.Text, ctxMsgs, settings, mode, false, escNow, opts.HTTPClient, opts.CmdRunner, retryDelay)
+				info.Reminder = reminderDec
 				rec.Escalation = info
+				// The subject only becomes open once an alert was actually delivered.
+				if reminderKey != "" && info.Delivered {
+					reminderNext.AlertID = info.AlertID
+					reminders[reminderKey] = reminderNext
+					if err := atomicWriteJSON(reminderStorePath(settings.StateDir), reminders); err != nil {
+						return nil, err
+					}
+				}
 				escalations = append(escalations, EscalationEntry{
 					TSUTC:     escNow.Format(time.RFC3339),
 					LocalDate: escNow.In(settings.Location).Format("2006-01-02"),
@@ -275,7 +303,15 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 				summary.Escalations++
 			}
 		} else {
-			rec.Escalation = EscalationInfo{Mode: "skipped", Actions: []string{}}
+			rec.Escalation = EscalationInfo{Mode: "skipped", Actions: []string{}, Reminder: reminderDec}
+			if reminderKey != "" {
+				rec.Escalation.Mode = "grouped"
+				rec.Escalation.Actions = []string{fmt.Sprintf("reminder:%s:%s", reminderDec.Action, reminderDec.To)}
+				reminders[reminderKey] = reminderNext
+				if err := atomicWriteJSON(reminderStorePath(settings.StateDir), reminders); err != nil {
+					return nil, err
+				}
+			}
 		}
 
 		item := buildSummaryItem(msg, rec, verdicts, c.Broadcast)

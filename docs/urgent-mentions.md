@@ -131,6 +131,51 @@ urgent:
       detach: true
 ```
 
+## Grouping bot reminders
+
+Some bots repeat the same reminder about one subject, for example an incident bot that posts
+"Status bump: <incident> <severity>" every few hours until someone updates the incident.
+Without grouping, every repeat is a new message and becomes a new escalation. With
+`reminder_groups`, each subject gets one escalation:
+
+```yaml
+urgent:
+  reminder_groups:
+    quiet_after_close_hours: 4    # after the recipient closes the alert, stay quiet this long
+    open_max_age_hours: 12        # an alert whose state cannot be read back re-arms after this
+    alert_status_path: /persistent-alerts?status=all&limit=50   # GET on the webhook base URL
+    rules:
+      - name: incident-status-bump
+        senders: ["IncidentBot"]  # exact display names; required, so humans are never grouped
+        pattern: 'Status bump: (?P<key>\d+)\*?\s+(?P<severity>[A-Za-z]+)\.'
+        escalate_severities: [Critical, Major]
+```
+
+A message is a reminder only when a listed sender posted it and the pattern matches. Its
+subject state alone decides whether it escalates; every other message, including a human
+reply in the same thread, goes through the classifier as before.
+
+| From | Event | To | Reminder |
+| --- | --- | --- | --- |
+| no_alert | escalating reminder | open | escalate |
+| no_alert | low reminder | cleared | suppress |
+| open | escalating reminder | open | suppress |
+| open | low reminder | cleared | suppress |
+| open | alert closed (read back) | acked_quiet | — |
+| open | alert lost (unreadable past `open_max_age_hours`) | no_alert | — |
+| acked_quiet | escalating reminder | acked_quiet | suppress |
+| acked_quiet | low reminder | cleared | suppress |
+| acked_quiet | quiet window over | no_alert | — |
+| cleared | escalating reminder | open | escalate |
+| cleared | low reminder | cleared | suppress |
+
+A low reminder has a severity outside `escalate_severities`. A subject only becomes `open`
+after the webhook accepted the escalation; a rate-limited or failed escalation leaves it
+unchanged. The alert id is the `id` field of the webhook's JSON response, and read-back
+expects `{"alerts":[{"id","status","closed_at"}]}` where any status other than `active` is
+closed. State lives in `reminder_groups.json` in the urgent state directory; each decision
+is logged under `escalation.reminder` in `verdicts.jsonl`.
+
 ## Safe rollout workflow
 
 1. Create the editable prompts file and bootstrap seen history so old unread messages are not classified on the first run:

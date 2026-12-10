@@ -170,6 +170,7 @@ type Settings struct {
 	MaxPerDay               int
 	Providers               []config.ProviderConfig
 	Escalation              config.EscalationConfig
+	Reminders               *ReminderSettings
 }
 
 // ResolveSettings validates cfg, loads prompts from inline config or prompts_file, and fills defaults.
@@ -308,6 +309,11 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 		}
 	}
 
+	reminders, err := resolveReminderSettings(cfg.ReminderGroups)
+	if err != nil {
+		return nil, err
+	}
+
 	return &Settings{
 		UserName:                strings.TrimSpace(userName),
 		UserContext:             strings.TrimSpace(cfg.UserContext),
@@ -331,6 +337,7 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 		MaxPerDay:               maxPerDay,
 		Providers:               cfg.Providers,
 		Escalation:              cfg.Escalation,
+		Reminders:               reminders,
 	}, nil
 }
 
@@ -402,6 +409,12 @@ type EscalationInfo struct {
 	Dir           string   `json:"dir,omitempty"`
 	BriefPath     string   `json:"brief_path,omitempty"`
 	Command       string   `json:"command,omitempty"`
+	// Delivered reports that the webhook accepted the escalation (or the fallback command ran).
+	Delivered bool `json:"delivered,omitempty"`
+	// AlertID is the "id" field of the webhook's JSON response, when it returned one.
+	AlertID string `json:"alert_id,omitempty"`
+	// Reminder records how a matched bot reminder was grouped.
+	Reminder *ReminderDecision `json:"reminder,omitempty"`
 }
 
 // VerdictRecord is one JSONL line appended to verdicts.jsonl.
