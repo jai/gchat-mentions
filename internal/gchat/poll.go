@@ -121,6 +121,15 @@ func Poll(ctx context.Context, fetcher *Fetcher, opts PollOptions) (*Report, err
 			var mentions []Message
 			for _, msg := range unread {
 				for _, rule := range rules {
+					if mr, ok := rule.(*MentionRule); ok {
+						matched, broadcast := mr.Classify(msg)
+						if matched {
+							msg.Broadcast = broadcast
+							mentions = append(mentions, msg)
+							break
+						}
+						continue
+					}
 					if rule.Match(msg) {
 						mentions = append(mentions, msg)
 						break
