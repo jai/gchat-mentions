@@ -82,26 +82,35 @@ func IsBroadcast(text string) bool {
 
 // Match returns true when msg mentions the user (excluding self-sent messages).
 func (r *MentionRule) Match(msg Message) bool {
+	matched, _ := r.Classify(msg)
+	return matched
+}
+
+// Classify reports whether msg mentions the user (excluding self-sent messages)
+// and, if so, whether it matched only via @all/@here (broadcast). DMs (when
+// IncludeDMs is set) and mentions by user ID or display name are direct, even
+// when the message also contains @all/@here.
+func (r *MentionRule) Classify(msg Message) (matched, broadcast bool) {
 	if r.UserID != "" && msg.Sender == r.UserID {
-		return false
+		return false, false
 	}
 	if r.DisplayName != "" && strings.EqualFold(strings.TrimSpace(msg.Sender), strings.TrimSpace(r.DisplayName)) {
-		return false
+		return false, false
 	}
 	if r.IncludeDMs && msg.SpaceType == "DIRECT_MESSAGE" {
-		return true
+		return true, false
 	}
 	text := msg.Text
-	if IsBroadcast(text) {
-		return true
-	}
 	if r.UserID != "" && strings.Contains(text, "<"+r.UserID+">") {
-		return true
+		return true, false
 	}
 	if r.DisplayName != "" && containsWord(text, r.DisplayName) {
-		return true
+		return true, false
 	}
-	return false
+	if IsBroadcast(text) {
+		return true, true
+	}
+	return false, false
 }
 
 func containsWord(text, word string) bool {

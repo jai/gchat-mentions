@@ -91,13 +91,36 @@ Each run writes the latest report atomically to `~/.local/state/gchat-mentions/l
           "time": "2026-11-20T12:55:00Z",
           "thread": "spaces/AAA123/threads/t1",
           "link": "https://chat.google.com/room/AAA123/t1/m1?cls=10",
-          "unread": true
+          "unread": true,
+          "broadcast": false
         }
       ]
     }
   ]
 }
 ```
+
+Each mention has a `broadcast` flag: `true` when it matched only through `@all` or `@here`, and `false` for direct mentions (your user ID or display name, or a direct message with `include_dms`). A message that mentions you directly and also contains `@all` counts as direct. `total_mentions` counts both kinds.
+
+## Personal space digest
+
+When `notify_space` is set, each run with unread mentions posts up to two separate messages to that space. Direct mentions come first and `@all`/`@here` broadcasts come second. A message is skipped when its kind has no mentions, and a message longer than 4,000 characters is split into more than one message.
+
+```text
+📬 *Direct mentions* — 2 across 2 spaces
+
+  → *Engineering:* <link|@Your Name can you review this?>
+  → *Direct message:* <link|got a minute?>
+```
+
+```text
+📣 *@all mentions* — 2 across 2 spaces
+
+  → *General:* <link|@all deploy freeze starts at 5pm>
+  → *Office:* <link|@here lunch is here>
+```
+
+The `compact` and `text` output formats use the same two sections, with direct mentions listed first.
 
 ## Configuration and flags
 

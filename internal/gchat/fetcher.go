@@ -29,6 +29,9 @@ type Message struct {
 	Thread    string    `json:"thread"`
 	Link      string    `json:"link,omitempty"`
 	Unread    bool      `json:"unread"`
+	// Broadcast is true when the message matched only via @all/@here (not a
+	// direct mention of the user by ID or display name, and not a DM).
+	Broadcast bool `json:"broadcast"`
 }
 
 // FetchOptions controls message fetching.
@@ -247,6 +250,8 @@ func (f *Fetcher) FetchThreadContext(ctx context.Context, msg Message, maxMsgs i
 }
 
 // Notify posts a Report to a Google Chat space, chunked to fit message limits.
+// Direct mentions and @all/@here broadcasts are posted as separate messages,
+// direct first; a kind with no mentions is skipped.
 func (f *Fetcher) Notify(ctx context.Context, spaceID string, report *Report) error {
 	for _, chunk := range FormatNotification(report) {
 		_, err := f.exec.Run(ctx, "gog", "chat", "messages", "send", spaceID,
