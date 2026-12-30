@@ -375,7 +375,7 @@ func (h *replayHarness) run(runAt time.Time, msg gchat.Message) *gchat.UrgentSum
 }
 
 func (h *replayHarness) state(incident string) ReminderGroupRecord {
-	store := loadReminderStore(h.settings.StateDir, time.Now())
+	store := loadReminderStore(h.settings.StateDir, utc(23, 59, 59))
 	return store["status-bump|spaces/IR|"+incident]
 }
 

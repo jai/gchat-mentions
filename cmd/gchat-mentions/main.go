@@ -6,12 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/jai/gchat-mentions/internal/config"
 	"github.com/jai/gchat-mentions/internal/gchat"
+	"github.com/jai/gchat-mentions/internal/heartbeat"
 	"github.com/jai/gchat-mentions/internal/state"
 	"github.com/jai/gchat-mentions/internal/urgent"
 )
@@ -275,7 +277,7 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 	fetcher := gchat.NewFetcher(exec, opts.Account)
 	report, err := gchat.Poll(ctx, fetcher, opts)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "Error polling Google Chat: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "%s Error polling Google Chat: %v\n", time.Now().Format(time.RFC3339), err)
 		return 1
 	}
 
@@ -299,10 +301,24 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 		}
 	}
 
+	var notifyErr error
 	if resolvedNotify != "" && report.TotalMentions > 0 {
-		if err := fetcher.Notify(ctx, resolvedNotify, report); err != nil {
-			_, _ = fmt.Fprintf(stderr, "Warning: notify failed: %v\n", err)
+		notifyErr = fetcher.Notify(ctx, resolvedNotify, report)
+		if notifyErr != nil {
+			_, _ = fmt.Fprintf(stderr, "Warning: notify failed: %v\n", notifyErr)
 		}
+	}
+
+	// A trial run (--urgent-init, --urgent-mode) says nothing about the scheduled job's health.
+	if report.Urgent != nil && !report.Urgent.Skipped && !*urgentInit && *urgentMode == "" {
+		checkIn(ctx, stderr, cfg.Heartbeat, heartbeat.UrgentURLKey, urgentProblems(report))
+	}
+	if resolvedNotify != "" {
+		problems := readProblems(report)
+		if notifyErr != nil {
+			problems = append(problems, "digest not posted")
+		}
+		checkIn(ctx, stderr, cfg.Heartbeat, heartbeat.DigestURLKey, problems)
 	}
 
 	switch *format {
@@ -320,6 +336,47 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 	}
 
 	return 0
+}
+
+// readProblems lists spaces this run could not read.
+func readProblems(report *gchat.Report) []string {
+	if len(report.Errors) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%d spaces not read (first: %s)", len(report.Errors), report.Errors[0])}
+}
+
+// urgentProblems lists everything that could stop an urgent message from paging.
+func urgentProblems(report *gchat.Report) []string {
+	problems := readProblems(report)
+	if n := report.Urgent.ProviderErrors; n > 0 {
+		problems = append(problems, fmt.Sprintf("%d classifier errors", n))
+	}
+	if n := report.Urgent.Undelivered; n > 0 {
+		problems = append(problems, fmt.Sprintf("%d alerts not delivered", n))
+	}
+	if e := report.Urgent.EscalationError; e != "" {
+		problems = append(problems, "alert service check failed: "+e)
+	}
+	return problems
+}
+
+// checkIn tells the outside monitor that a job is healthy. With problems it stays silent, so the
+// monitor raises the alarm if they last longer than its grace period.
+func checkIn(ctx context.Context, stderr io.Writer, cfg config.HeartbeatConfig, key string, problems []string) {
+	target, err := heartbeat.URL(cfg, key)
+	if err == nil && target == "" {
+		return
+	}
+	if err == nil && len(problems) > 0 {
+		err = fmt.Errorf("withheld: %s", strings.Join(problems, "; "))
+	}
+	if err == nil {
+		err = heartbeat.Ping(ctx, http.DefaultClient, target, 2*time.Second)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s Heartbeat %s: %v\n", time.Now().Format(time.RFC3339), key, err)
+	}
 }
 
 func firstNonEmpty(a, b string) string {

@@ -428,56 +428,78 @@ func loadReminderStore(stateDir string, now time.Time) reminderStore {
 
 // webhookAlertStatus returns an AlertStatusFunc that lists alerts from the webhook service.
 // The response must be {"alerts":[{"id":..,"status":..,"closed_at":..}]}; status "active"
-// is open and any other status is closed.
+// is open and any other status is closed. It returns nil when read-back is not configured.
 func webhookAlertStatus(settings *Settings, client HTTPDoer) AlertStatusFunc {
-	if settings.Reminders == nil || settings.Reminders.AlertStatusPath == "" || settings.Escalation.Webhook == nil {
+	if !canReadAlerts(settings) {
 		return nil
 	}
-	wh := settings.Escalation.Webhook
 	return func(ctx context.Context, alertID string) (AlertStatus, error) {
-		base, key, err := resolveWebhookBase(wh)
+		raw, err := readAlerts(ctx, settings, client)
 		if err != nil {
 			return AlertStatus{}, err
-		}
-		if base == "" {
-			return AlertStatus{}, fmt.Errorf("no webhook base url")
-		}
-		target, err := url.Parse(strings.TrimRight(base, "/") + "/" + strings.TrimLeft(settings.Reminders.AlertStatusPath, "/"))
-		if err != nil {
-			return AlertStatus{}, fmt.Errorf("status url: %w", err)
-		}
-		timeout := DefaultHTTPTimeout
-		if wh.TimeoutSeconds > 0 {
-			timeout = time.Duration(wh.TimeoutSeconds) * time.Second
-		}
-		reqCtx, cancel := context.WithTimeout(ctx, timeout)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
-		if err != nil {
-			return AlertStatus{}, err
-		}
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "gchat-mentions/urgent")
-		for k, v := range webhookAuthHeaders(wh, key) {
-			req.Header.Set(k, v)
-		}
-		if client == nil {
-			client = &http.Client{Timeout: timeout}
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			return AlertStatus{}, fmt.Errorf("network: %v", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		if err != nil {
-			return AlertStatus{}, fmt.Errorf("read: %v", err)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return AlertStatus{}, fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
 		return parseAlertStatus(raw, alertID)
 	}
+}
+
+// checkEscalation proves that the escalation service is up and accepts our credentials,
+// without paging anyone. It returns nil when read-back is not configured.
+func checkEscalation(ctx context.Context, settings *Settings, client HTTPDoer) error {
+	if !canReadAlerts(settings) {
+		return nil
+	}
+	_, err := readAlerts(ctx, settings, client)
+	return err
+}
+
+func canReadAlerts(settings *Settings) bool {
+	return settings.Reminders != nil && settings.Reminders.AlertStatusPath != "" && settings.Escalation.Webhook != nil
+}
+
+func readAlerts(ctx context.Context, settings *Settings, client HTTPDoer) ([]byte, error) {
+	wh := settings.Escalation.Webhook
+	base, key, err := resolveWebhookBase(wh)
+	if err != nil {
+		return nil, err
+	}
+	if base == "" {
+		return nil, fmt.Errorf("no webhook base url")
+	}
+	target, err := url.Parse(strings.TrimRight(base, "/") + "/" + strings.TrimLeft(settings.Reminders.AlertStatusPath, "/"))
+	if err != nil {
+		return nil, fmt.Errorf("status url: %w", err)
+	}
+	timeout := DefaultHTTPTimeout
+	if wh.TimeoutSeconds > 0 {
+		timeout = time.Duration(wh.TimeoutSeconds) * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "gchat-mentions/urgent")
+	for k, v := range webhookAuthHeaders(wh, key) {
+		req.Header.Set(k, v)
+	}
+	if client == nil {
+		client = &http.Client{Timeout: timeout}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("network: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read: %v", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return raw, nil
 }
 
 func parseAlertStatus(raw []byte, alertID string) (AlertStatus, error) {

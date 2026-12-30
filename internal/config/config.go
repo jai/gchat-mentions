@@ -29,6 +29,15 @@ type Config struct {
 	ActiveWithin       string       `yaml:"active_within,omitempty"`
 	Concurrency        int          `yaml:"concurrency,omitempty"`
 	Urgent             UrgentConfig `yaml:"urgent,omitempty"`
+	// Heartbeat pings an outside monitor after each good run, so a silent stop raises an alarm.
+	Heartbeat HeartbeatConfig `yaml:"heartbeat,omitempty"`
+}
+
+// HeartbeatConfig locates the check-in URLs of an outside monitor such as Healthchecks.io or
+// Dead Man's Snitch. The URLs are secrets, so they live in EnvFile (or the environment) as
+// HEARTBEAT_URGENT_URL and HEARTBEAT_DIGEST_URL. An unset URL turns that heartbeat off.
+type HeartbeatConfig struct {
+	EnvFile string `yaml:"env_file,omitempty"`
 }
 
 // QuestionConfig defines one typed Clef/Jev decision question loaded from config or prompts_file.
@@ -372,6 +381,10 @@ announcement_spaces: []
 
 # Optional: Ignore automated messages starting with any of these prefixes
 ignore_prefixes: []
+
+# Optional: Check in with an outside monitor after each good run (see docs/heartbeat.md)
+# heartbeat:
+#   env_file: ~/.credentials/gchat-mentions-heartbeat
 
 # Optional: Classify new mentions for actionability and urgency.
 # Run 'gchat-mentions --init-prompts' to create ~/.config/gchat-mentions/urgent-prompts.yaml.
