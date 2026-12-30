@@ -197,9 +197,11 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		todo = todoAll
 	}
 	summary.Overflow = len(overflow)
-	if err := atomicWriteJSON(pendingPath, overflow); err != nil {
+	// Everything stays pending until its outcome is known, so a crash mid-run loses nothing.
+	if err := atomicWriteJSON(pendingPath, todoAll); err != nil {
 		return nil, err
 	}
+	pending := append([]Candidate{}, overflow...)
 
 	retryDelay := opts.RetryDelay
 	if retryDelay == 0 {
@@ -267,11 +269,15 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 			}
 		}
 
+		// A message stays pending while nobody could decide on it or its alert reached no one.
+		retry := reminderKey == "" && allFailed(verdicts)
+
 		if wouldEsc {
 			summary.UrgentCount++
 			escNow := nowFn().UTC()
 			ok, why := RateLimitOK(escalations, escNow, mode, settings)
 			if !ok {
+				retry = true
 				rec.Escalation = EscalationInfo{
 					Mode:     "rate-limited",
 					Actions:  []string{"rate-limited:" + why},
@@ -289,18 +295,24 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 						return nil, err
 					}
 				}
-				escalations = append(escalations, EscalationEntry{
-					TSUTC:     escNow.Format(time.RFC3339),
-					LocalDate: escNow.In(settings.Location).Format("2006-01-02"),
-					Mode:      info.Mode,
-					MessageID: msg.ID,
-					Dir:       info.Dir,
-					Actions:   info.Actions,
-				})
-				if err := atomicWriteJSON(escPath, escalations); err != nil {
-					return nil, err
+				if mode == "live" && !info.Delivered {
+					// Not counted against the rate limit: the retry must not wait for the gap.
+					retry = true
+					summary.Undelivered++
+				} else {
+					escalations = append(escalations, EscalationEntry{
+						TSUTC:     escNow.Format(time.RFC3339),
+						LocalDate: escNow.In(settings.Location).Format("2006-01-02"),
+						Mode:      info.Mode,
+						MessageID: msg.ID,
+						Dir:       info.Dir,
+						Actions:   info.Actions,
+					})
+					if err := atomicWriteJSON(escPath, escalations); err != nil {
+						return nil, err
+					}
+					summary.Escalations++
 				}
-				summary.Escalations++
 			}
 		} else {
 			rec.Escalation = EscalationInfo{Mode: "skipped", Actions: []string{}, Reminder: reminderDec}
@@ -330,22 +342,35 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		if err := appendLine(verdictsPath, string(lineBytes)); err != nil {
 			return nil, fmt.Errorf("append verdicts.jsonl: %w", err)
 		}
+		if retry {
+			pending = append(pending, c)
+			continue
+		}
 		seen[msg.ID] = nowFn().UTC().Format(time.RFC3339)
 		if err := atomicWriteJSON(seenPath, seen); err != nil {
 			return nil, err
 		}
 	}
 
+	summary.Retry = len(pending) - len(overflow)
+	if err := atomicWriteJSON(pendingPath, pending); err != nil {
+		return nil, err
+	}
 	if err := atomicWriteJSON(escPath, escalations); err != nil {
 		return nil, err
+	}
+	if mode == "live" {
+		if err := checkEscalation(ctx, settings, opts.HTTPClient); err != nil {
+			summary.EscalationError = TruncateRunes(err.Error(), 120)
+		}
 	}
 
 	summary.CostUSD = roundTo(summary.CostUSD, 6)
 	logLine := fmt.Sprintf(
-		"%s run=scheduled escalation=%s exit=0 candidates=%d new=%d stale=%d classified=%d overflow=%d actionable=%d urgent=%d provider_errors=%d escalations=%d cost_usd=%.6f total_s=%.1f",
+		"%s run=scheduled escalation=%s exit=0 candidates=%d new=%d stale=%d classified=%d overflow=%d actionable=%d urgent=%d provider_errors=%d escalations=%d undelivered=%d retry=%d cost_usd=%.6f total_s=%.1f",
 		now.In(settings.Location).Format(time.RFC3339),
 		mode, summary.Candidates, summary.New, summary.Stale, summary.Classified, summary.Overflow,
-		summary.ActionableCount, summary.UrgentCount, summary.ProviderErrors, summary.Escalations, summary.CostUSD,
+		summary.ActionableCount, summary.UrgentCount, summary.ProviderErrors, summary.Escalations, summary.Undelivered, summary.Retry, summary.CostUSD,
 		time.Since(started).Seconds(),
 	)
 	_ = appendLine(runLogPath, logLine)

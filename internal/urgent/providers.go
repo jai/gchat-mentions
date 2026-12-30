@@ -729,6 +729,16 @@ func ShouldEscalate(verdicts []ProviderVerdict, rule string, settings *Settings)
 	}
 }
 
+// allFailed reports whether no provider returned a verdict, so the message is still undecided.
+func allFailed(verdicts []ProviderVerdict) bool {
+	for _, v := range verdicts {
+		if v.Error == "" {
+			return false
+		}
+	}
+	return len(verdicts) > 0
+}
+
 // IsActionable evaluates whether verdicts mark the message as needing action.
 func IsActionable(verdicts []ProviderVerdict, rule string) bool {
 	if len(verdicts) == 0 {

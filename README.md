@@ -156,6 +156,8 @@ Urgent triage defaults to `dry-run` mode. In `live` mode, rate-limited escalatio
 
 Read [the urgent mentions guide](docs/urgent-mentions.md) for provider setup, prompt editing, and rollout steps.
 
+Read [the heartbeat guide](docs/heartbeat.md) to get an alert when the poller stops.
+
 ## Exit codes
 
 - `0`: Poll completed.
