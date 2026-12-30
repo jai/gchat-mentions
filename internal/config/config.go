@@ -125,6 +125,9 @@ type ReminderRuleConfig struct {
 type QuietHoursConfig struct {
 	Start int `yaml:"start"`
 	End   int `yaml:"end"`
+	// Hold keeps an urgent message until End instead of sending it during quiet hours. Use it
+	// when the alert service has no quiet hours of its own.
+	Hold bool `yaml:"hold,omitempty"`
 }
 
 // RateLimitConfig bounds escalation frequency.
@@ -153,16 +156,19 @@ type EscalationConfig struct {
 
 // WebhookConfig configures an HTTP JSON escalation webhook.
 type WebhookConfig struct {
-	URL            string         `yaml:"url,omitempty"`
-	URLEnv         string         `yaml:"url_env,omitempty"`
-	URLPath        string         `yaml:"url_path,omitempty"`
-	KeyEnv         string         `yaml:"key_env,omitempty"`
-	KeyHeader      string         `yaml:"key_header,omitempty"`
-	KeyScheme      string         `yaml:"key_scheme,omitempty"`
-	EnvFile        string         `yaml:"env_file,omitempty"`
-	TimeoutSeconds int            `yaml:"timeout_seconds,omitempty"`
-	Payload        map[string]any `yaml:"payload,omitempty"`
-	FieldMaxRunes  map[string]int `yaml:"field_max_runes,omitempty"`
+	URL            string `yaml:"url,omitempty"`
+	URLEnv         string `yaml:"url_env,omitempty"`
+	URLPath        string `yaml:"url_path,omitempty"`
+	KeyEnv         string `yaml:"key_env,omitempty"`
+	KeyHeader      string `yaml:"key_header,omitempty"`
+	KeyScheme      string `yaml:"key_scheme,omitempty"`
+	EnvFile        string `yaml:"env_file,omitempty"`
+	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty"`
+	// CheckGet sends a GET to the webhook URL on each live run. A non-2xx reply withholds the
+	// heartbeat. Use it only when a GET does not create an alert.
+	CheckGet      bool           `yaml:"check_get,omitempty"`
+	Payload       map[string]any `yaml:"payload,omitempty"`
+	FieldMaxRunes map[string]int `yaml:"field_max_runes,omitempty"`
 }
 
 // CommandConfig configures an optional fallback command (e.g. a read-only agent).

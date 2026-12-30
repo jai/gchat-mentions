@@ -40,8 +40,8 @@ func TestOverrideQuestion(t *testing.T) {
 		status, asked         int
 		page, failed          bool
 	}{
-		{name: "at threshold", question: overrideQuestion, status: 200, reply: `{"result":{"answers":{"urgent":{"noul":0.95}}}}`, asked: 1, page: true},
-		{name: "below threshold", question: overrideQuestion, status: 200, reply: `{"result":{"answers":{"urgent":{"noul":0.94}}}}`, asked: 1},
+		{name: "at threshold", question: overrideQuestion, status: 200, reply: `{"result":{"answers":{"urgent":{"noul":0.90}}}}`, asked: 1, page: true},
+		{name: "below threshold", question: overrideQuestion, status: 200, reply: `{"result":{"answers":{"urgent":{"noul":0.89}}}}`, asked: 1},
 		{name: "failed request is an error, not a no", question: overrideQuestion, status: 400, reply: "bad", asked: 1, failed: true},
 		{name: "off", question: ""},
 	} {

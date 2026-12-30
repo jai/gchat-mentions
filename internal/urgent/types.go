@@ -17,7 +17,7 @@ const (
 	DefaultUrgentThreshold         = 0.70
 	DefaultUrgentOverrideThreshold = 0.85
 
-	DefaultOverrideQuestionThreshold = 0.95
+	DefaultOverrideQuestionThreshold = 0.90
 	DefaultRule                      = "either"
 	DefaultMaxPerRun                 = 25
 	DefaultMaxAgeHours               = 6.0
@@ -357,6 +357,8 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 type Candidate struct {
 	Message   gchat.Message `json:"message"`
 	Broadcast bool          `json:"broadcast"`
+	// NotBefore is when a message held by quiet hours is decided again.
+	NotBefore time.Time `json:"not_before,omitzero"`
 }
 
 // ContextMessage is an earlier thread or space message passed to the classifier.

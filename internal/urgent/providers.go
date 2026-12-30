@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -72,8 +73,17 @@ func lookupSecret(envKey, envFile string) (string, error) {
 	return strings.TrimSpace(kv[envKey]), nil
 }
 
+// networkError drops the request URL from err: a webhook URL can itself be the secret.
+func networkError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return fmt.Errorf("network: %v", err)
+}
+
 // postJSON sends an HTTP POST with one retry on 429, 5xx, or transient transport errors.
-func postJSON(ctx context.Context, client HTTPDoer, url string, headers map[string]string, body any, retryDelay time.Duration) (int, []byte, error) {
+func postJSON(ctx context.Context, client HTTPDoer, target string, headers map[string]string, body any, retryDelay time.Duration) (int, []byte, error) {
 	if client == nil {
 		client = &http.Client{Timeout: DefaultHTTPTimeout}
 	}
@@ -84,7 +94,7 @@ func postJSON(ctx context.Context, client HTTPDoer, url string, headers map[stri
 
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 		if err != nil {
 			return 0, nil, fmt.Errorf("build request: %w", err)
 		}
@@ -97,7 +107,7 @@ func postJSON(ctx context.Context, client HTTPDoer, url string, headers map[stri
 
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("network: %v", err)
+			lastErr = networkError(err)
 			if attempt == 0 && ctx.Err() == nil {
 				sleepCtx(ctx, retryDelay)
 				continue

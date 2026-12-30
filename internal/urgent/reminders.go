@@ -443,12 +443,24 @@ func webhookAlertStatus(settings *Settings, client HTTPDoer) AlertStatusFunc {
 }
 
 // checkEscalation proves that the escalation service is up and accepts our credentials,
-// without paging anyone. It returns nil when read-back is not configured.
+// without paging anyone. It returns nil when neither read-back nor check_get is configured.
 func checkEscalation(ctx context.Context, settings *Settings, client HTTPDoer) error {
-	if !canReadAlerts(settings) {
+	if canReadAlerts(settings) {
+		_, err := readAlerts(ctx, settings, client)
+		return err
+	}
+	wh := settings.Escalation.Webhook
+	if wh == nil || !wh.CheckGet {
 		return nil
 	}
-	_, err := readAlerts(ctx, settings, client)
+	target, key, err := resolveWebhookCreds(wh)
+	if err != nil {
+		return err
+	}
+	if target == "" {
+		return fmt.Errorf("no webhook url")
+	}
+	_, err = getWebhook(ctx, wh, target, key, client)
 	return err
 }
 
@@ -469,15 +481,19 @@ func readAlerts(ctx context.Context, settings *Settings, client HTTPDoer) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("status url: %w", err)
 	}
+	return getWebhook(ctx, wh, target.String(), key, client)
+}
+
+func getWebhook(ctx context.Context, wh *config.WebhookConfig, target, key string, client HTTPDoer) ([]byte, error) {
 	timeout := DefaultHTTPTimeout
 	if wh.TimeoutSeconds > 0 {
 		timeout = time.Duration(wh.TimeoutSeconds) * time.Second
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target.String(), nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid webhook url")
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "gchat-mentions/urgent")
@@ -489,7 +505,7 @@ func readAlerts(ctx context.Context, settings *Settings, client HTTPDoer) ([]byt
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("network: %v", err)
+		return nil, networkError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
