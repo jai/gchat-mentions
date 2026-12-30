@@ -105,6 +105,16 @@ func RateLimitOK(entries []EscalationEntry, now time.Time, mode string, settings
 	return true, ""
 }
 
+// quietHoursEnd returns the next end of quiet hours after now, which must be inside them.
+func quietHoursEnd(now time.Time, loc *time.Location, qh *config.QuietHoursConfig) time.Time {
+	local := now.In(loc)
+	end := time.Date(local.Year(), local.Month(), local.Day(), qh.End, 0, 0, 0, loc)
+	if !end.After(local) {
+		end = time.Date(local.Year(), local.Month(), local.Day()+1, qh.End, 0, 0, 0, loc)
+	}
+	return end.UTC()
+}
+
 // PagingAllowed returns true only in live, non-test runs outside configured quiet hours.
 func PagingAllowed(now time.Time, live, test bool, loc *time.Location, qh *config.QuietHoursConfig) bool {
 	if !live || test {

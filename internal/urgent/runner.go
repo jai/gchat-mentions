@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -166,10 +167,15 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 	summary.New = len(byID)
 
 	cutoff := now.Add(-settings.MaxAge)
-	var todoAll []Candidate
+	var todoAll, held []Candidate
 	nowStr := now.Format(time.RFC3339)
 	for id, c := range byID {
-		if !c.Message.Time.IsZero() && c.Message.Time.Before(cutoff) {
+		if now.Before(c.NotBefore) {
+			held = append(held, c)
+			continue
+		}
+		// A held message gets its full retry time from the end of quiet hours.
+		if !c.Message.Time.IsZero() && c.Message.Time.Before(cutoff) && c.NotBefore.Before(cutoff) {
 			seen[id] = nowStr
 			summary.Stale++
 			continue
@@ -198,10 +204,10 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 	}
 	summary.Overflow = len(overflow)
 	// Everything stays pending until its outcome is known, so a crash mid-run loses nothing.
-	if err := atomicWriteJSON(pendingPath, todoAll); err != nil {
+	if err := atomicWriteJSON(pendingPath, slices.Concat(held, todoAll)); err != nil {
 		return nil, err
 	}
-	pending := append([]Candidate{}, overflow...)
+	pending := slices.Concat(held, overflow)
 
 	retryDelay := opts.RetryDelay
 	if retryDelay == 0 {
@@ -276,7 +282,16 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 			summary.UrgentCount++
 			escNow := nowFn().UTC()
 			ok, why := RateLimitOK(escalations, escNow, mode, settings)
-			if !ok {
+			if qh := settings.QuietHours; mode == "live" && qh != nil && qh.Hold && !PagingAllowed(escNow, true, false, settings.Location, qh) {
+				c.NotBefore = quietHoursEnd(escNow, settings.Location, qh)
+				held = append(held, c)
+				retry = true
+				rec.Escalation = EscalationInfo{
+					Mode:     "held",
+					Actions:  []string{"held:quiet-hours until " + c.NotBefore.In(settings.Location).Format("15:04")},
+					Reminder: reminderDec,
+				}
+			} else if !ok {
 				retry = true
 				rec.Escalation = EscalationInfo{
 					Mode:     "rate-limited",
@@ -352,7 +367,8 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		}
 	}
 
-	summary.Retry = len(pending) - len(overflow)
+	summary.Held = len(held)
+	summary.Retry = len(pending) - len(overflow) - len(held)
 	if err := atomicWriteJSON(pendingPath, pending); err != nil {
 		return nil, err
 	}
@@ -367,10 +383,10 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 
 	summary.CostUSD = roundTo(summary.CostUSD, 6)
 	logLine := fmt.Sprintf(
-		"%s run=scheduled escalation=%s exit=0 candidates=%d new=%d stale=%d classified=%d overflow=%d actionable=%d urgent=%d provider_errors=%d escalations=%d undelivered=%d retry=%d cost_usd=%.6f total_s=%.1f",
+		"%s run=scheduled escalation=%s exit=0 candidates=%d new=%d stale=%d classified=%d overflow=%d actionable=%d urgent=%d provider_errors=%d escalations=%d undelivered=%d retry=%d held=%d cost_usd=%.6f total_s=%.1f",
 		now.In(settings.Location).Format(time.RFC3339),
 		mode, summary.Candidates, summary.New, summary.Stale, summary.Classified, summary.Overflow,
-		summary.ActionableCount, summary.UrgentCount, summary.ProviderErrors, summary.Escalations, summary.Undelivered, summary.Retry, summary.CostUSD,
+		summary.ActionableCount, summary.UrgentCount, summary.ProviderErrors, summary.Escalations, summary.Undelivered, summary.Retry, summary.Held, summary.CostUSD,
 		time.Since(started).Seconds(),
 	)
 	_ = appendLine(runLogPath, logLine)

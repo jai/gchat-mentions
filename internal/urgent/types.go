@@ -16,13 +16,15 @@ const (
 	DefaultActionThreshold         = 0.70
 	DefaultUrgentThreshold         = 0.70
 	DefaultUrgentOverrideThreshold = 0.85
-	DefaultRule                    = "either"
-	DefaultMaxPerRun               = 25
-	DefaultMaxAgeHours             = 6.0
-	DefaultSeenRetentionDays       = 30
-	DefaultMinGapMinutes           = 30.0
-	DefaultMaxPerDay               = 6
-	DefaultHTTPTimeout             = 20 * time.Second
+
+	DefaultOverrideQuestionThreshold = 0.90
+	DefaultRule                      = "either"
+	DefaultMaxPerRun                 = 25
+	DefaultMaxAgeHours               = 6.0
+	DefaultSeenRetentionDays         = 30
+	DefaultMinGapMinutes             = 30.0
+	DefaultMaxPerDay                 = 6
+	DefaultHTTPTimeout               = 20 * time.Second
 
 	maxMsgChars   = 600
 	maxStateChars = 4000
@@ -160,6 +162,7 @@ type Settings struct {
 	ActionThreshold         float64
 	UrgentThreshold         float64
 	UrgentOverrideThreshold float64
+	Override                config.OverrideConfig
 	Rule                    string
 	MaxPerRun               int
 	MaxAge                  time.Duration
@@ -214,6 +217,14 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 		if overrideThr < 0 || overrideThr > 1 {
 			return nil, fmt.Errorf("urgent urgent_override_threshold %.2f must be in [0, 1]", overrideThr)
 		}
+	}
+
+	override := cfg.Override
+	if override.Threshold == 0 {
+		override.Threshold = DefaultOverrideQuestionThreshold
+	}
+	if override.Threshold < 0 || override.Threshold > 1 {
+		return nil, fmt.Errorf("urgent override threshold %.2f must be in (0, 1]", override.Threshold)
 	}
 
 	rule := strings.ToLower(strings.TrimSpace(cfg.Rule))
@@ -327,6 +338,7 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 		ActionThreshold:         actionThr,
 		UrgentThreshold:         urgentThr,
 		UrgentOverrideThreshold: overrideThr,
+		Override:                override,
 		Rule:                    rule,
 		MaxPerRun:               maxPerRun,
 		MaxAge:                  time.Duration(maxAgeHours * float64(time.Hour)),
@@ -345,6 +357,8 @@ func ResolveSettings(cfg config.UrgentConfig, userName string) (*Settings, error
 type Candidate struct {
 	Message   gchat.Message `json:"message"`
 	Broadcast bool          `json:"broadcast"`
+	// NotBefore is when a message held by quiet hours is decided again.
+	NotBefore time.Time `json:"not_before,omitzero"`
 }
 
 // ContextMessage is an earlier thread or space message passed to the classifier.
@@ -385,20 +399,21 @@ type StateTargetMsg struct {
 
 // ProviderVerdict records one classifier backend's structured answer.
 type ProviderVerdict struct {
-	Name        string         `json:"name"`
-	Provider    string         `json:"provider"`
-	Model       string         `json:"model"`
-	Actionable  bool           `json:"actionable"`
-	Urgent      bool           `json:"urgent"`
-	NeedsAction *float64       `json:"needs_action,omitempty"`
-	UrgentScore *float64       `json:"urgent_score,omitempty"`
-	Confidence  float64        `json:"confidence"`
-	Reason      string         `json:"reason"`
-	Kind        string         `json:"kind,omitempty"`
-	Answers     map[string]any `json:"answers,omitempty"`
-	LatencyMS   int64          `json:"latency_ms"`
-	CostUSD     *float64       `json:"cost_usd,omitempty"`
-	Error       string         `json:"error,omitempty"`
+	Name          string         `json:"name"`
+	Provider      string         `json:"provider"`
+	Model         string         `json:"model"`
+	Actionable    bool           `json:"actionable"`
+	Urgent        bool           `json:"urgent"`
+	NeedsAction   *float64       `json:"needs_action,omitempty"`
+	UrgentScore   *float64       `json:"urgent_score,omitempty"`
+	OverrideScore *float64       `json:"override_score,omitempty"`
+	Confidence    float64        `json:"confidence"`
+	Reason        string         `json:"reason"`
+	Kind          string         `json:"kind,omitempty"`
+	Answers       map[string]any `json:"answers,omitempty"`
+	LatencyMS     int64          `json:"latency_ms"`
+	CostUSD       *float64       `json:"cost_usd,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 // EscalationInfo describes actions taken (or planned in dry-run) for an urgent mention.

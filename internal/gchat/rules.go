@@ -29,6 +29,7 @@ type UrgentSummary struct {
 	ProviderErrors  int          `json:"provider_errors"`
 	Undelivered     int          `json:"undelivered"` // live escalations that reached no destination; retried next run
 	Retry           int          `json:"retry"`       // messages kept for the next run (undecided, undelivered or rate-limited)
+	Held            int          `json:"held"`        // urgent messages waiting for quiet hours to end
 	EscalationError string       `json:"escalation_error,omitempty"`
 	CostUSD         float64      `json:"cost_usd"`
 	Skipped         bool         `json:"skipped,omitempty"`

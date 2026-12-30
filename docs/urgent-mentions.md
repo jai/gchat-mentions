@@ -66,6 +66,18 @@ questions:
         timelines days or weeks away, status updates, or async decisions.
 ```
 
+## Override question
+
+To page on one plain yes/no question, whatever the prompts file decides, add it to the `urgent:` section of `config.yaml`:
+
+```yaml
+  override:
+    question: "Is this an urgent message addressed to Alex?"
+    threshold: 0.90
+```
+
+It goes to the classifier in its own request. In a shared request it changes the scores of the other questions.
+
 ## Example configuration
 
 Add an `urgent:` section to `~/.config/gchat-mentions/config.yaml`:
@@ -95,6 +107,7 @@ urgent:
   quiet_hours:
     start: 22
     end: 7
+    hold: true                  # keep urgent messages until 07:00 (default: send, with paging_allowed=false)
   rate_limit:
     min_gap_minutes: 30
     max_per_day: 6
@@ -179,6 +192,35 @@ unchanged. The alert id is the `id` field of the webhook's JSON response, and re
 expects `{"alerts":[{"id","status","closed_at"}]}` where any status other than `active` is
 closed. State lives in `reminder_groups.json` in the urgent state directory; each decision
 is logged under `escalation.reminder` in `verdicts.jsonl`.
+
+## Page with Grafana OnCall
+
+1. In Grafana OnCall, create a **Formatted webhook** integration with an escalation chain that notifies you.
+2. Save its URL in a `chmod 600` file, for example `~/.credentials/grafana-oncall`. The URL is a secret: anyone who has it can page you.
+
+   ```sh
+   GRAFANA_ONCALL_URL=https://oncall-prod-.../integrations/v1/formatted_webhook/<token>/
+   ```
+
+3. Send alerts to it:
+
+   ```yaml
+   urgent:
+     quiet_hours: { start: 22, end: 7, hold: true }   # OnCall has no quiet hours of its own
+     escalation:
+       webhook:
+         env_file: ~/.credentials/grafana-oncall
+         url_env: GRAFANA_ONCALL_URL
+         check_get: true          # each run checks that OnCall still accepts the URL (see heartbeat.md)
+         payload:
+           alert_uid: "{{message_id}}"
+           title: "Urgent Chat: {{sender}} ({{space}})"
+           message: "{{excerpt}}"
+           link_to_upstream_details: "{{link}}"
+           state: alerting
+   ```
+
+   Leave out `reminder_groups.alert_status_path`: it reads a different API. Reminder groups then use `open_max_age_hours` only.
 
 ## Safe rollout workflow
 
