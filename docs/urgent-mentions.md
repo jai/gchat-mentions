@@ -66,6 +66,18 @@ questions:
         timelines days or weeks away, status updates, or async decisions.
 ```
 
+## Override question
+
+To page on one plain yes/no question, whatever the prompts file decides, add it to the `urgent:` section of `config.yaml`:
+
+```yaml
+  override:
+    question: "Is this an urgent message addressed to Alex?"
+    threshold: 0.95
+```
+
+It goes to the classifier in its own request. In a shared request it changes the scores of the other questions.
+
 ## Example configuration
 
 Add an `urgent:` section to `~/.config/gchat-mentions/config.yaml`:

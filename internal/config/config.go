@@ -33,6 +33,13 @@ type Config struct {
 	Heartbeat HeartbeatConfig `yaml:"heartbeat,omitempty"`
 }
 
+// OverrideConfig is one plain yes/no question that escalates on its own when its score reaches
+// Threshold. An empty Question turns it off.
+type OverrideConfig struct {
+	Question  string  `yaml:"question,omitempty"`
+	Threshold float64 `yaml:"threshold,omitempty"`
+}
+
 // HeartbeatConfig locates the check-in URLs of an outside monitor such as Healthchecks.io or
 // Dead Man's Snitch. The URLs are secrets, so they live in EnvFile (or the environment) as
 // HEARTBEAT_URGENT_URL and HEARTBEAT_DIGEST_URL. An unset URL turns that heartbeat off.
@@ -67,6 +74,7 @@ type UrgentConfig struct {
 	ActionThreshold         float64                   `yaml:"action_threshold,omitempty"`
 	UrgentThreshold         float64                   `yaml:"urgent_threshold,omitempty"`
 	UrgentOverrideThreshold *float64                  `yaml:"urgent_override_threshold,omitempty"`
+	Override                OverrideConfig            `yaml:"override,omitempty"`
 	Rule                    string                    `yaml:"rule,omitempty"`
 	MaxPerRun               int                       `yaml:"max_per_run,omitempty"`
 	MaxAgeHours             float64                   `yaml:"max_age_hours,omitempty"`
