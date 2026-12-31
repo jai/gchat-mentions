@@ -3,10 +3,13 @@ package urgent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -256,19 +259,25 @@ func Escalate(
 	delivered := false
 	if wh := settings.Escalation.Webhook; wh != nil {
 		url, key, err := resolveWebhookCreds(wh)
+		var secrets map[string]string
+		if err == nil {
+			secrets, err = payloadSecrets(wh.Payload, wh.EnvFile)
+		}
 		if err != nil {
 			info.Actions = append(info.Actions, "webhook:cred-error:"+TruncateRunes(err.Error(), 120))
 		} else if url == "" {
 			info.Actions = append(info.Actions, "webhook:skipped-no-credentials")
 		} else {
-			payload := buildWebhookPayload(wh, rec, targetText, ctxMsgs, allowPage)
 			if !live {
+				// Rendered without secrets, because this payload is written to disk.
+				payload := buildWebhookPayload(wh, rec, targetText, ctxMsgs, allowPage, nil)
 				if raw, mErr := json.MarshalIndent(payload, "", "  "); mErr == nil {
 					_ = os.WriteFile(filepath.Join(edir, "webhook-payload.json"), append(raw, '\n'), 0o600)
 				}
 				info.Actions = append(info.Actions, "webhook:dry-run-would-post")
 				delivered = true
 			} else {
+				payload := buildWebhookPayload(wh, rec, targetText, ctxMsgs, allowPage, secrets)
 				headers := webhookAuthHeaders(wh, key)
 				timeout := DefaultHTTPTimeout
 				if wh.TimeoutSeconds > 0 {
@@ -278,11 +287,11 @@ func Escalate(
 				status, respBody, err := postJSON(whCtx, client, url, headers, payload, retryDelay)
 				cancel()
 				if err != nil {
-					info.Actions = append(info.Actions, "webhook:error:"+TruncateRunes(err.Error(), 120))
+					info.Actions = append(info.Actions, "webhook:error:"+TruncateRunes(redact(err, secrets).Error(), 120))
 				} else {
 					delivered = status >= 200 && status < 300
 					info.Delivered = delivered
-					info.AlertID = responseID(respBody)
+					info.AlertID = responseID(respBody, wh.IDField)
 					info.Actions = append(info.Actions, fmt.Sprintf("webhook:posted:%d", status))
 				}
 			}
@@ -386,21 +395,49 @@ func webhookAuthHeaders(wh *config.WebhookConfig, key string) map[string]string 
 	return headers
 }
 
-// responseID returns the top-level string "id" of a JSON object body, or "".
-func responseID(body []byte) string {
-	var obj struct {
-		ID any `json:"id"`
+var envPlaceholder = regexp.MustCompile(`\{\{env:([A-Za-z_][A-Za-z0-9_]*)\}\}`)
+
+// payloadSecrets returns the value of each "{{env:NAME}}" placeholder in a payload template.
+func payloadSecrets(template map[string]any, envFile string) (map[string]string, error) {
+	secrets := map[string]string{}
+	for _, m := range envPlaceholder.FindAllStringSubmatch(fmt.Sprint(template), -1) {
+		v, err := lookupSecret(m[1], envFile)
+		if err != nil {
+			return nil, err
+		}
+		if v == "" {
+			return nil, fmt.Errorf("%s is not set", m[1])
+		}
+		secrets[m[0]] = v
 	}
+	return secrets, nil
+}
+
+// redact puts the placeholders back in err: a service can quote the request in its error reply.
+func redact(err error, secrets map[string]string) error {
+	msg := err.Error()
+	for placeholder, v := range secrets {
+		msg = strings.ReplaceAll(msg, v, placeholder)
+	}
+	return errors.New(msg)
+}
+
+// responseID returns the top-level string field (default "id") of a JSON object body, or "".
+func responseID(body []byte, field string) string {
+	if field == "" {
+		field = "id"
+	}
+	var obj map[string]any
 	if json.Unmarshal(body, &obj) != nil {
 		return ""
 	}
-	if id, ok := obj.ID.(string); ok {
+	if id, ok := obj[field].(string); ok {
 		return TruncateRunes(strings.TrimSpace(id), 128)
 	}
 	return ""
 }
 
-func buildWebhookPayload(wh *config.WebhookConfig, rec VerdictRecord, targetText string, ctxMsgs []ContextMessage, allowPage bool) map[string]any {
+func buildWebhookPayload(wh *config.WebhookConfig, rec VerdictRecord, targetText string, ctxMsgs []ContextMessage, allowPage bool, secrets map[string]string) map[string]any {
 	if wh == nil || len(wh.Payload) == 0 {
 		return map[string]any{
 			"source":         "gchat-mentions",
@@ -451,10 +488,12 @@ func buildWebhookPayload(wh *config.WebhookConfig, rec VerdictRecord, targetText
 		"{{scores}}":         formatVerdictScores(rec.Verdicts),
 		"{{paging_allowed}}": strconv.FormatBool(allowPage),
 	}
+	maps.Copy(vars, secrets)
+	replacer := newPlaceholderReplacer(vars)
 
 	rendered := make(map[string]any, len(wh.Payload))
 	for k, v := range wh.Payload {
-		val := renderWebhookValue(v, vars)
+		val := renderWebhookValue(v, replacer)
 		if s, ok := val.(string); ok {
 			if maxLen := wh.FieldMaxRunes[k]; maxLen > 0 {
 				s = TruncateRunes(s, maxLen)
@@ -466,14 +505,20 @@ func buildWebhookPayload(wh *config.WebhookConfig, rec VerdictRecord, targetText
 	return rendered
 }
 
-func renderWebhookValue(v any, vars map[string]string) any {
+// newPlaceholderReplacer fills in a template in one pass, so a placeholder typed in a chat
+// message stays plain text.
+func newPlaceholderReplacer(vars map[string]string) *strings.Replacer {
+	var pairs []string
+	for k, v := range vars {
+		pairs = append(pairs, k, v)
+	}
+	return strings.NewReplacer(pairs...)
+}
+
+func renderWebhookValue(v any, vars *strings.Replacer) any {
 	switch tv := v.(type) {
 	case string:
-		out := tv
-		for k, val := range vars {
-			out = strings.ReplaceAll(out, k, val)
-		}
-		return out
+		return vars.Replace(tv)
 	case map[string]any:
 		cp := make(map[string]any, len(tv))
 		for k, val := range tv {

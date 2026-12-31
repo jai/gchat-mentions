@@ -25,7 +25,8 @@ An unset URL turns that heartbeat off. The same keys in the environment override
 
 - **Urgent** (`--urgent`): every space was read, the classifier answered, every alert was
   delivered, and the alert service accepted an authenticated read. That last check needs
-  `reminder_groups.alert_status_path` or `escalation.webhook.check_get`.
+  `reminder_groups.alert_status_path`, `escalation.webhook.check_get` or
+  `escalation.webhook.check_post`.
 - **Digest** (a run with a notify space): every space was read and any digest was posted.
 
 A run with a problem does not check in, and prints `Heartbeat ...: withheld: <reason>` on

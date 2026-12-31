@@ -426,7 +426,7 @@ type EscalationInfo struct {
 	Command       string   `json:"command,omitempty"`
 	// Delivered reports that the webhook accepted the escalation (or the fallback command ran).
 	Delivered bool `json:"delivered,omitempty"`
-	// AlertID is the "id" field of the webhook's JSON response, when it returned one.
+	// AlertID is the id_field (default "id") of the webhook's JSON response, when it returned one.
 	AlertID string `json:"alert_id,omitempty"`
 	// Reminder records how a matched bot reminder was grouped.
 	Reminder *ReminderDecision `json:"reminder,omitempty"`
