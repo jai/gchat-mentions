@@ -64,6 +64,7 @@ type Report struct {
 	Spaces        []SpaceMentions `json:"spaces,omitempty"`
 	Errors        []string        `json:"errors,omitempty"`
 	Urgent        *UrgentSummary  `json:"urgent,omitempty"`
+	Sorted        bool            `json:"sorted,omitempty"` // every mention has a Group
 }
 
 // Rule matches messages of interest.

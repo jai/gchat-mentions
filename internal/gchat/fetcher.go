@@ -32,7 +32,18 @@ type Message struct {
 	// Broadcast is true when the message matched only via @all/@here (not a
 	// direct mention of the user by ID or display name, and not a DM).
 	Broadcast bool `json:"broadcast"`
+	// Group is where the sorter put the message (GroupNeedsYou, GroupRoutine or GroupMention)
+	// and GroupRule is the rule that decided it. Both are empty without --sort.
+	Group     string `json:"group,omitempty"`
+	GroupRule string `json:"group_rule,omitempty"`
 }
+
+// The groups a sorted mention can be in.
+const (
+	GroupNeedsYou = "needs_you"
+	GroupRoutine  = "routine"
+	GroupMention  = "mention"
+)
 
 // FetchOptions controls message fetching.
 type FetchOptions struct {
@@ -247,6 +258,15 @@ func (f *Fetcher) FetchThreadContext(ctx context.Context, msg Message, maxMsgs i
 		msgs[i].Link = MessageLink(msgs[i])
 	}
 	return msgs, nil
+}
+
+// FetchRecent returns the newest messages of msg's conversation: its thread, or the whole direct
+// message, where people often answer outside the thread.
+func (f *Fetcher) FetchRecent(ctx context.Context, msg Message, maxMsgs int) ([]Message, error) {
+	if msg.SpaceType != "DIRECT_MESSAGE" {
+		return f.FetchThreadContext(ctx, msg, maxMsgs)
+	}
+	return f.FetchMessages(ctx, msg.SpaceID, FetchOptions{Max: maxMsgs, Order: "createTime desc"})
 }
 
 // Notify posts a Report to a Google Chat space, chunked to fit message limits.
