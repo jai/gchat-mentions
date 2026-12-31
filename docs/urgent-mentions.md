@@ -127,6 +127,7 @@ urgent:
       # Optional custom JSON payload template (omit to send the default full event object).
       # String placeholders: {{sender}}, {{space}}, {{space_id}}, {{space_type}},
       # {{text}}, {{excerpt}}, {{link}}, {{message_id}}, {{ts_local}}, {{scores}}, {{paging_allowed}}.
+      # {{env:NAME}} reads a secret from the environment or env_file. Trial runs leave it unfilled.
       # {{scores}} is the classifier's internal scoring: keep it out of text a person reads
       # (verdicts.jsonl already records it for every mention).
       # payload:
@@ -188,7 +189,7 @@ A low reminder has a severity outside `escalate_severities`; a raised reminder r
 the subject's previous severity (for example Major to Critical), so it alerts at once. Each
 subject is separate: a new incident alerts at once even while another is quiet. A subject only becomes `open`
 after the webhook accepted the escalation; a rate-limited or failed escalation leaves it
-unchanged. The alert id is the `id` field of the webhook's JSON response, and read-back
+unchanged. The alert id is the `id` field of the webhook's JSON response (or `webhook.id_field`), and read-back
 expects `{"alerts":[{"id","status","closed_at"}]}` where any status other than `active` is
 closed. State lives in `reminder_groups.json` in the urgent state directory; each decision
 is logged under `escalation.reminder` in `verdicts.jsonl`.
@@ -221,6 +222,44 @@ is logged under `escalation.reminder` in `verdicts.jsonl`.
    ```
 
    Leave out `reminder_groups.alert_status_path`: it reads a different API. Reminder groups then use `open_max_age_hours` only.
+
+## Page with Pushover
+
+1. In [Pushover](https://pushover.net), create an application. Copy its API token and your user key.
+2. Save both in a `chmod 600` file, for example `~/.credentials/pushover`:
+
+   ```sh
+   PUSHOVER_APP_TOKEN=...
+   PUSHOVER_USER_KEY=...
+   ```
+
+3. Send alerts to it:
+
+   ```yaml
+   urgent:
+     quiet_hours: { start: 22, end: 7, hold: true }   # priority 1 and 2 ignore Pushover's quiet hours
+     escalation:
+       webhook:
+         url: https://api.pushover.net/1/messages.json
+         env_file: ~/.credentials/pushover
+         id_field: receipt        # logged with each page; shows whether you acknowledged it
+         check_post:              # each run checks both keys and that a device is active; sends nothing
+           url: https://api.pushover.net/1/users/validate.json
+           payload: { token: "{{env:PUSHOVER_APP_TOKEN}}", user: "{{env:PUSHOVER_USER_KEY}}" }
+         payload:
+           token: "{{env:PUSHOVER_APP_TOKEN}}"
+           user: "{{env:PUSHOVER_USER_KEY}}"
+           title: "Urgent Chat: {{sender}} ({{space}})"
+           message: "{{excerpt}}"
+           url: "{{link}}"
+           url_title: Open in Google Chat
+           priority: 2            # repeats until you acknowledge it
+           retry: 60              # seconds between repeats, at least 30
+           expire: 3600           # stop after this many seconds, at most 10800
+         field_max_runes: { title: 250, message: 1024 }
+   ```
+
+   Leave out `reminder_groups.alert_status_path`, as with Grafana OnCall.
 
 ## Safe rollout workflow
 

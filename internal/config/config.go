@@ -166,9 +166,20 @@ type WebhookConfig struct {
 	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty"`
 	// CheckGet sends a GET to the webhook URL on each live run. A non-2xx reply withholds the
 	// heartbeat. Use it only when a GET does not create an alert.
-	CheckGet      bool           `yaml:"check_get,omitempty"`
+	CheckGet bool `yaml:"check_get,omitempty"`
+	// CheckPost does the same with a POST to another URL, for services that have a validation endpoint.
+	CheckPost *WebhookCheckConfig `yaml:"check_post,omitempty"`
+	// Payload strings can hold "{{env:NAME}}", read from the environment or EnvFile.
 	Payload       map[string]any `yaml:"payload,omitempty"`
 	FieldMaxRunes map[string]int `yaml:"field_max_runes,omitempty"`
+	// IDField names the field of the webhook's JSON response that identifies the alert. Default "id".
+	IDField string `yaml:"id_field,omitempty"`
+}
+
+// WebhookCheckConfig is a JSON POST that proves the credentials work without creating an alert.
+type WebhookCheckConfig struct {
+	URL     string         `yaml:"url"`
+	Payload map[string]any `yaml:"payload,omitempty"`
 }
 
 // CommandConfig configures an optional fallback command (e.g. a read-only agent).

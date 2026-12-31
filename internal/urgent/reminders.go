@@ -443,13 +443,16 @@ func webhookAlertStatus(settings *Settings, client HTTPDoer) AlertStatusFunc {
 }
 
 // checkEscalation proves that the escalation service is up and accepts our credentials,
-// without paging anyone. It returns nil when neither read-back nor check_get is configured.
-func checkEscalation(ctx context.Context, settings *Settings, client HTTPDoer) error {
+// without paging anyone. It returns nil when no check is configured.
+func checkEscalation(ctx context.Context, settings *Settings, client HTTPDoer, retryDelay time.Duration) error {
 	if canReadAlerts(settings) {
 		_, err := readAlerts(ctx, settings, client)
 		return err
 	}
 	wh := settings.Escalation.Webhook
+	if wh != nil && wh.CheckPost != nil {
+		return checkPost(ctx, wh, client, retryDelay)
+	}
 	if wh == nil || !wh.CheckGet {
 		return nil
 	}
@@ -462,6 +465,24 @@ func checkEscalation(ctx context.Context, settings *Settings, client HTTPDoer) e
 	}
 	_, err = getWebhook(ctx, wh, target, key, client)
 	return err
+}
+
+func checkPost(ctx context.Context, wh *config.WebhookConfig, client HTTPDoer, retryDelay time.Duration) error {
+	secrets, err := payloadSecrets(wh.CheckPost.Payload, wh.EnvFile)
+	if err != nil {
+		return err
+	}
+	timeout := DefaultHTTPTimeout
+	if wh.TimeoutSeconds > 0 {
+		timeout = time.Duration(wh.TimeoutSeconds) * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	payload := renderWebhookValue(wh.CheckPost.Payload, newPlaceholderReplacer(secrets))
+	if _, _, err := postJSON(reqCtx, client, wh.CheckPost.URL, nil, payload, retryDelay); err != nil {
+		return redact(err, secrets)
+	}
+	return nil
 }
 
 func canReadAlerts(settings *Settings) bool {

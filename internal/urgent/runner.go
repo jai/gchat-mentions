@@ -213,6 +213,11 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 	if retryDelay == 0 {
 		retryDelay = 1500 * time.Millisecond
 	}
+	webhookDelay := opts.RetryDelay
+	if webhookDelay == 0 {
+		// Pushover blocks clients that repeat a failed request sooner than this.
+		webhookDelay = 5 * time.Second
+	}
 
 	reminders := loadReminderStore(settings.StateDir, now)
 	alertStatus := webhookAlertStatus(settings, opts.HTTPClient)
@@ -299,7 +304,7 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 					Reminder: reminderDec,
 				}
 			} else {
-				info := Escalate(ctx, rec, msg.Text, ctxMsgs, settings, mode, false, escNow, opts.HTTPClient, opts.CmdRunner, retryDelay)
+				info := Escalate(ctx, rec, msg.Text, ctxMsgs, settings, mode, false, escNow, opts.HTTPClient, opts.CmdRunner, webhookDelay)
 				info.Reminder = reminderDec
 				rec.Escalation = info
 				// The subject only becomes open once an alert was actually delivered.
@@ -376,7 +381,7 @@ func Run(ctx context.Context, report *gchat.Report, settings *Settings, opts Run
 		return nil, err
 	}
 	if mode == "live" {
-		if err := checkEscalation(ctx, settings, opts.HTTPClient); err != nil {
+		if err := checkEscalation(ctx, settings, opts.HTTPClient, webhookDelay); err != nil {
 			summary.EscalationError = TruncateRunes(err.Error(), 120)
 		}
 	}
