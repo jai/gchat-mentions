@@ -156,3 +156,18 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		t.Error("empty user name: no error")
 	}
 }
+
+// A reply still counts after alerts fill the thread.
+func TestSortFindsAReplyBuriedInABusyThread(t *testing.T) {
+	s := newSorter(t)
+	thread := []gchat.Message{{ID: "reply", Sender: "Alex Doe", Time: now.Add(time.Minute)}}
+	for i := range 40 {
+		thread = append(thread, gchat.Message{ID: "alert", Sender: "Alerts", Time: now.Add(time.Duration(i+2) * time.Minute)})
+	}
+	s.Recent = func(_ context.Context, _ gchat.Message, limit int) ([]gchat.Message, error) {
+		return thread[max(0, len(thread)-limit):], nil
+	}
+	if group, rule, err := s.Sort(t.Context(), space("Sam", "@Alex Doe can you post this?")); group != gchat.GroupMention || rule != "answered" || err != nil {
+		t.Errorf("got %q, %q, %v; want the reply found", group, rule, err)
+	}
+}

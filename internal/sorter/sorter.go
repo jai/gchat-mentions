@@ -27,7 +27,9 @@ const (
 	// DefaultQuestionThreshold is the lowest score that counts as a yes.
 	DefaultQuestionThreshold = 0.5
 
-	recentMessages = 6
+	// recentMessages is how far back to look for the user's reply. It is high because alerts can fill
+	// an incident thread after the user answers.
+	recentMessages = 200
 )
 
 var (
