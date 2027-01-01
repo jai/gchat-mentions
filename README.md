@@ -139,6 +139,7 @@ Settings live in `~/.config/gchat-mentions/config.yaml`. Command-line flags over
 | `exclude_spaces` | `--exclude` | Space name patterns to skip |
 | `announcement_spaces` | `--atall-mute` | Spaces where `@all` and `@here` messages are muted |
 | `ignore_prefixes` | `--ignore-prefix` | Automated message prefixes to skip |
+| `sort` | `--sort` | Split mentions into needs you, routine and mentions ([guide](docs/sort-mentions.md)) |
 | `urgent` | `--urgent`, `--no-urgent`, `--urgent-init`, `--urgent-test` | Urgency classification and dry-run or live escalation |
 
 ## Urgent triage

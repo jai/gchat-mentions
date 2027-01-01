@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/jai/gchat-mentions/internal/config"
 	"github.com/jai/gchat-mentions/internal/gchat"
 	"github.com/jai/gchat-mentions/internal/heartbeat"
+	"github.com/jai/gchat-mentions/internal/sorter"
 	"github.com/jai/gchat-mentions/internal/state"
 	"github.com/jai/gchat-mentions/internal/urgent"
 )
@@ -47,6 +49,7 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 		outputPath        = fs.String("out", "", "Path to write latest JSON report (default: ~/.local/state/gchat-mentions/latest.json; pass 'none' to disable)")
 		format            = fs.String("format", "json", "Stdout format: json, compact, or text")
 		timeout           = fs.Duration("timeout", 5*time.Minute, "Maximum runtime for the poll")
+		sortMentions      = fs.Bool("sort", false, "Sort mentions into needs you, routine and mentions with the config's sort rules")
 		showVersion       = fs.Bool("version", false, "Print version and exit")
 
 		urgentEnable  = fs.Bool("urgent", false, "Enable urgency classification for this run")
@@ -195,6 +198,15 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 		}
 	}
 
+	var mentionSorter *sorter.Sorter
+	if *sortMentions {
+		mentionSorter, err = newSorter(cfg, resolvedUserName, firstNonEmpty(*userID, cfg.UserID))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 2
+		}
+	}
+
 	// Determine active_within duration (explicit flag > config > urgent max_age default when urgent runs).
 	var resolvedActiveWithin time.Duration
 	rawActive := firstNonEmpty(*activeWithin, cfg.ActiveWithin)
@@ -295,6 +307,13 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 		report.Urgent = summary
 	}
 
+	if mentionSorter != nil {
+		mentionSorter.Recent = fetcher.FetchRecent
+		if err := mentionSorter.Apply(ctx, report); err != nil {
+			_, _ = fmt.Fprintf(stderr, "Warning: sort: %v\n", err)
+		}
+	}
+
 	if !strings.EqualFold(resolvedOut, "none") {
 		if err := state.WriteReport(resolvedOut, report); err != nil {
 			_, _ = fmt.Fprintf(stderr, "Warning: failed to write state file %s: %v\n", resolvedOut, err)
@@ -336,6 +355,25 @@ func run(args []string, stdout, stderr io.Writer, exec gchat.Executor) int {
 	}
 
 	return 0
+}
+
+// newSorter builds the sorter from the config's sort rules, with its question if there is one.
+func newSorter(cfg *config.Config, userName, userID string) (*sorter.Sorter, error) {
+	if cfg.Sort == nil {
+		return nil, errors.New("--sort needs a sort section in the config")
+	}
+	s, err := sorter.New(*cfg.Sort, userName, userID)
+	if err != nil || cfg.Sort.Question == "" {
+		return s, err
+	}
+	settings, err := urgent.ResolveSettings(cfg.Urgent, userName)
+	if err != nil {
+		return nil, err
+	}
+	s.Ask = func(ctx context.Context, msg gchat.Message, recent []gchat.Message) (float64, error) {
+		return urgent.Ask(ctx, cfg.Sort.Question, msg, recent, settings, nil, 1500*time.Millisecond)
+	}
+	return s, nil
 }
 
 // readProblems lists spaces this run could not read.

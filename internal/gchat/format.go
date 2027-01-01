@@ -2,6 +2,7 @@ package gchat
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -18,45 +19,57 @@ func displaySpaceName(sm SpaceMentions) string {
 	return sm.SpaceID
 }
 
-// mentionSection is the subset of a Report's mentions of one kind (direct or
-// broadcast), keeping the report's space ordering.
+// mentionSection is one part of the digest, keeping the report's space ordering.
 type mentionSection struct {
+	Icon   string
+	Title  string
 	Spaces []SpaceMentions
 	Total  int
 }
 
-// splitMentions separates direct mentions (by user ID, display name, or DM)
-// from @all/@here-only broadcasts, using Message.Broadcast.
-func splitMentions(report *Report) (direct, broadcast mentionSection) {
-	if report == nil {
-		return
+// sections splits a report's mentions for the digest and drops the empty parts. A sorted report
+// has one part for each group. Otherwise direct mentions (by user ID, display name, or DM) come
+// before @all/@here-only broadcasts, using Message.Broadcast.
+func sections(report *Report) []mentionSection {
+	parts := []mentionSection{{Icon: "📬", Title: "Direct mentions"}, {Icon: "📣", Title: "@all mentions"}}
+	part := func(m Message) int {
+		if m.Broadcast {
+			return 1
+		}
+		return 0
 	}
+	if report.Sorted {
+		groups := []string{GroupNeedsYou, GroupRoutine, GroupMention}
+		parts = []mentionSection{{Icon: "🙋", Title: "Needs you"}, {Icon: "🔁", Title: "Routine"}, {Icon: "💬", Title: "Mentions"}}
+		part = func(m Message) int { return max(slices.Index(groups, m.Group), 0) }
+	}
+
 	for _, sm := range report.Spaces {
-		d, b := sm, sm
-		d.Mentions, b.Mentions = nil, nil
+		split := make([][]Message, len(parts))
 		for _, m := range sm.Mentions {
-			if m.Broadcast {
-				b.Mentions = append(b.Mentions, m)
-			} else {
-				d.Mentions = append(d.Mentions, m)
+			i := part(m)
+			split[i] = append(split[i], m)
+		}
+		for i, mentions := range split {
+			if len(mentions) == 0 {
+				continue
 			}
-		}
-		if len(d.Mentions) > 0 {
-			direct.Spaces = append(direct.Spaces, d)
-			direct.Total += len(d.Mentions)
-		}
-		if len(b.Mentions) > 0 {
-			broadcast.Spaces = append(broadcast.Spaces, b)
-			broadcast.Total += len(b.Mentions)
+			only := sm
+			only.Mentions = mentions
+			parts[i].Spaces = append(parts[i].Spaces, only)
+			parts[i].Total += len(mentions)
 		}
 	}
-	return
+	return slices.DeleteFunc(parts, func(p mentionSection) bool { return p.Total == 0 })
 }
 
-const (
-	directTitle    = "Direct"
-	broadcastTitle = "@all"
-)
+// heading is the section title, in the singular for one "... mentions" message.
+func (p mentionSection) heading() string {
+	if p.Total == 1 && strings.HasSuffix(p.Title, "mentions") {
+		return strings.TrimSuffix(p.Title, "s")
+	}
+	return p.Title
+}
 
 func mentionLink(m Message) string {
 	if m.Link != "" {
@@ -66,32 +79,26 @@ func mentionLink(m Message) string {
 }
 
 // FormatNotification formats a Report into Google Chat message chunks (<= 4000
-// chars each). Direct mentions come first, then @all/@here broadcasts; each kind
-// starts its own message with its own header, and a kind with zero mentions is
-// omitted. Every returned chunk is posted as a separate Chat message.
+// chars each). Each section starts its own message with its own header. Every
+// returned chunk is posted as a separate Chat message.
 func FormatNotification(report *Report) []string {
 	if report == nil || report.TotalMentions == 0 {
 		return nil
 	}
-	direct, broadcast := splitMentions(report)
 	var chunks []string
-	chunks = append(chunks, formatNotificationSection("📬", directTitle, direct)...)
-	chunks = append(chunks, formatNotificationSection("📣", broadcastTitle, broadcast)...)
+	for _, sec := range sections(report) {
+		chunks = append(chunks, formatNotificationSection(sec)...)
+	}
 	return chunks
 }
 
-func formatNotificationSection(icon, title string, sec mentionSection) []string {
-	if sec.Total == 0 {
-		return nil
-	}
-
+func formatNotificationSection(sec mentionSection) []string {
 	const maxChunk = 4000
 
 	var allLines []string
-	allLines = append(allLines, fmt.Sprintf("%s *%s %s* — %d across %d %s\n\n",
-		icon,
-		title,
-		plural(sec.Total, "mention", "mentions"),
+	allLines = append(allLines, fmt.Sprintf("%s *%s* — %d across %d %s\n\n",
+		sec.Icon,
+		sec.heading(),
 		sec.Total,
 		len(sec.Spaces),
 		plural(len(sec.Spaces), "space", "spaces")))
@@ -139,20 +146,11 @@ func FormatCompact(report *Report) string {
 		plural(report.TotalMentions, "mention", "mentions"),
 		len(report.Spaces),
 		plural(len(report.Spaces), "space", "spaces"))
-	direct, broadcast := splitMentions(report)
-	first := true
-	for _, sec := range []struct {
-		title string
-		mentionSection
-	}{{directTitle, direct}, {broadcastTitle, broadcast}} {
-		if sec.Total == 0 {
-			continue
-		}
-		if !first {
+	for i, sec := range sections(report) {
+		if i > 0 {
 			sb.WriteString("\n")
 		}
-		first = false
-		fmt.Fprintf(&sb, "%s %s (%d):\n", sec.title, plural(sec.Total, "mention", "mentions"), sec.Total)
+		fmt.Fprintf(&sb, "%s (%d):\n", sec.heading(), sec.Total)
 		for _, sm := range sec.Spaces {
 			label := displaySpaceName(sm)
 			for _, m := range sm.Mentions {
@@ -193,17 +191,9 @@ func FormatText(report *Report) string {
 		report.TotalMentions,
 		len(report.Spaces),
 		plural(len(report.Spaces), "space", "spaces"))
-	direct, broadcast := splitMentions(report)
-	for _, sec := range []struct {
-		title string
-		mentionSection
-	}{{directTitle, direct}, {broadcastTitle, broadcast}} {
-		if sec.Total == 0 {
-			continue
-		}
-		fmt.Fprintf(&sb, "\n%s %s: %d across %d %s\n",
-			sec.title,
-			plural(sec.Total, "mention", "mentions"),
+	for _, sec := range sections(report) {
+		fmt.Fprintf(&sb, "\n%s: %d across %d %s\n",
+			sec.heading(),
 			sec.Total,
 			len(sec.Spaces),
 			plural(len(sec.Spaces), "space", "spaces"))

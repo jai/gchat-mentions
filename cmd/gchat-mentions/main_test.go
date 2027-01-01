@@ -243,3 +243,43 @@ func TestRunUrgentTestOfflineAndNotifyNone(t *testing.T) {
 		t.Fatalf("expected prompts file at %s: %v", promptsPath, err)
 	}
 }
+
+func TestRunSortGroupsTheDigest(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	base := "account: alex@example.com\nuser_name: Alex Doe\nnotify_space: spaces/NOTIFY\n"
+	rules := base + "sort:\n  routine_senders: [\"ReviewBot\"]\n"
+	exec := &fakeExecutor{
+		spacesTSV: "spaces/A\tTeam\tSPACE\n",
+		messagesMap: map[string]string{"spaces/A": `[
+			{"resource":"spaces/A/messages/1","sender":"ReviewBot","text":"@Alex Doe PR approved","createTime":"2026-01-05T09:00:00Z","thread":"spaces/A/threads/1"},
+			{"resource":"spaces/A/messages/2","sender":"Sam","text":"@Alex Doe can you help?","createTime":"2026-01-05T09:00:00Z","thread":"spaces/A/threads/2"},
+			{"resource":"spaces/A/messages/3","sender":"Sam","text":"Thanks @Alex Doe","createTime":"2026-01-05T09:00:00Z","thread":"spaces/A/threads/3"}]`},
+	}
+	poll := func(cfg string, args ...string) (int, string, string) {
+		if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(append([]string{"--config", cfgPath, "--out", "none", "--format", "compact"}, args...), &stdout, &stderr, exec)
+		return code, stdout.String(), stderr.String()
+	}
+
+	code, out, stderr := poll(rules, "--sort")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	needs, routine, mentions := strings.Index(out, "Needs you (1)"), strings.Index(out, "Routine (1)"), strings.Index(out, "Mentions (1)")
+	if needs < 0 || routine < needs || mentions < routine {
+		t.Errorf("groups missing or out of order:\n%s", out)
+	}
+	if len(exec.sendCalls) != 3 || !strings.Contains(strings.Join(exec.sendCalls[0], " "), "🙋 *Needs you* — 1 across 1 space") {
+		t.Errorf("digest = %q", exec.sendCalls)
+	}
+
+	if _, out, _ := poll(rules); !strings.Contains(out, "Direct mentions (3)") {
+		t.Errorf("without --sort the digest changed:\n%s", out)
+	}
+	if code, _, stderr := poll(base, "--sort"); code != 2 || !strings.Contains(stderr, "sort section") {
+		t.Errorf("--sort without rules: exit %d, %s", code, stderr)
+	}
+}

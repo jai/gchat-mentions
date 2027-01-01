@@ -31,6 +31,29 @@ type Config struct {
 	Urgent             UrgentConfig `yaml:"urgent,omitempty"`
 	// Heartbeat pings an outside monitor after each good run, so a silent stop raises an alarm.
 	Heartbeat HeartbeatConfig `yaml:"heartbeat,omitempty"`
+	// Sort holds the rules for --sort.
+	Sort *SortConfig `yaml:"sort,omitempty"`
+}
+
+// SortConfig splits mentions into the ones that need the user, routine reminders and mentions
+// (see docs/sort-mentions.md). Senders are exact display names. Patterns are Go regexps.
+type SortConfig struct {
+	// OwnBots work for the user. Their messages are mentions unless RaisedHand matches.
+	OwnBots    []string `yaml:"own_bots,omitempty"`
+	RaisedHand string   `yaml:"raised_hand,omitempty"`
+	// AskSenders tag the user only when they need something.
+	AskSenders []string `yaml:"ask_senders,omitempty"`
+	// RoutineSenders and RoutinePatterns mark reminders, whoever posts them.
+	RoutineSenders  []string `yaml:"routine_senders,omitempty"`
+	RoutinePatterns []string `yaml:"routine_patterns,omitempty"`
+	// Empty patterns use the defaults in internal/sorter.
+	AskPattern    string `yaml:"ask_pattern,omitempty"`
+	PRPattern     string `yaml:"pr_pattern,omitempty"`
+	ReviewPattern string `yaml:"review_pattern,omitempty"`
+	// Question is one yes/no question for the first decision model in urgent.providers. It is
+	// asked only when no rule settles a message. Empty: such a message is a mention.
+	Question          string  `yaml:"question,omitempty"`
+	QuestionThreshold float64 `yaml:"question_threshold,omitempty"` // default 0.5
 }
 
 // OverrideConfig is one plain yes/no question that escalates on its own when its score reaches
@@ -410,6 +433,11 @@ ignore_prefixes: []
 # Optional: Check in with an outside monitor after each good run (see docs/heartbeat.md)
 # heartbeat:
 #   env_file: ~/.credentials/gchat-mentions-heartbeat
+
+# Optional: Rules for --sort, which splits mentions into needs you, routine and mentions
+# (see docs/sort-mentions.md)
+# sort:
+#   routine_senders: ["ReviewBot"]
 
 # Optional: Classify new mentions for actionability and urgency.
 # Run 'gchat-mentions --init-prompts' to create ~/.config/gchat-mentions/urgent-prompts.yaml.
